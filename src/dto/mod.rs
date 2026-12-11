@@ -9,7 +9,7 @@ mod software_version;
 mod wireless_technology;
 
 pub use admin_account::{
-    AdminAccountResponse, AdminAccountStatus, CreateAdminAccountRequest,
+    AdminAccountResponse, AdminAccountStatus, AdminAuditEventResponse, CreateAdminAccountRequest,
     CreatedAdminAccountResponse, ResetAdminPasswordResponse, UpdateAdminAccountRequest,
 };
 pub use admin_auth::{

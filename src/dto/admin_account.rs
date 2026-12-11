@@ -76,3 +76,24 @@ pub struct ResetAdminPasswordResponse {
     /// 저장하지 않으므로 이 응답에서만 볼 수 있다.
     pub temporary_password: String,
 }
+
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminAuditEventResponse {
+    pub id: i64,
+    /// account_created | account_updated | password_reset | account_unlocked |
+    /// account_disabled | account_enabled | account_recovered
+    pub action: String,
+    /// 없으면 서버 콘솔(admin-recover)
+    pub actor_id: Option<Uuid>,
+    pub actor_login_id: Option<String>,
+    pub target_id: Uuid,
+    pub target_login_id: String,
+    /// account_updated: `{"changes": {"name"|"email"|"role": {"from", "to"}}}`,
+    /// account_created: `{"name", "email", "role"}`, account_unlocked: `{"wasLocked"}`,
+    /// account_recovered: `{"madeOwner", "roleBefore"}`
+    #[schema(value_type = Object)]
+    pub detail: serde_json::Value,
+    pub ip: Option<String>,
+    pub created_at: DateTime<Utc>,
+}

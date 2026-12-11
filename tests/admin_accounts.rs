@@ -697,3 +697,154 @@ async fn cannot_disable_own_account_and_missing_accounts_are_404() {
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{action}");
     }
 }
+
+#[tokio::test]
+async fn account_management_actions_leave_audit_events() {
+    let Some((app, pool)) = connected_test_app().await else {
+        return;
+    };
+    let owner_login_id = insert_admin(&pool, "owner").await;
+    let owner = access_token(&app, &owner_login_id).await;
+    let post = |uri: String| {
+        let app = app.clone();
+        let owner = owner.clone();
+        async move {
+            send(&app, Method::POST, &uri, Some(&owner), None)
+                .await
+                .status()
+        }
+    };
+
+    let login_id = unique_login_id();
+    let response = send(
+        &app,
+        Method::POST,
+        "/api/v1/admin/accounts",
+        Some(&owner),
+        Some(json!({ "loginId": login_id, "name": "감사 대상", "role": "editor" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let target_id = json_body(response).await["account"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let account_uri = format!("/api/v1/admin/accounts/{target_id}");
+
+    // 바뀐 게 없는 저장은 기록하지 않는다
+    let patch = |body: Value| {
+        let app = app.clone();
+        let owner = owner.clone();
+        let uri = account_uri.clone();
+        async move {
+            send(&app, Method::PATCH, &uri, Some(&owner), Some(body))
+                .await
+                .status()
+        }
+    };
+    assert_eq!(
+        patch(json!({ "name": "감사 대상", "role": "editor" })).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        patch(json!({ "name": "바뀐 이름", "email": "a@example.com", "role": "owner" })).await,
+        StatusCode::OK
+    );
+    assert_eq!(post(format!("{account_uri}/unlock")).await, StatusCode::OK);
+    assert_eq!(
+        post(format!("{account_uri}/reset-password")).await,
+        StatusCode::OK
+    );
+    assert_eq!(post(format!("{account_uri}/disable")).await, StatusCode::OK);
+    assert_eq!(post(format!("{account_uri}/disable")).await, StatusCode::OK); // 이미 비활성 → 기록 없음
+    assert_eq!(post(format!("{account_uri}/enable")).await, StatusCode::OK);
+    assert_eq!(post(format!("{account_uri}/enable")).await, StatusCode::OK); // 이미 활성 → 기록 없음
+
+    let response = send(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/audit-events?targetId={target_id}"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let events = json_body(response).await;
+    let events = events.as_array().unwrap();
+    let actions: Vec<&str> = events
+        .iter()
+        .map(|event| event["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "account_enabled",
+            "account_disabled",
+            "password_reset",
+            "account_unlocked",
+            "account_updated",
+            "account_created"
+        ]
+    );
+    for event in events {
+        assert_eq!(event["actorLoginId"], owner_login_id.as_str());
+        assert_eq!(event["targetLoginId"], login_id.as_str());
+        assert!(event["ip"].as_str().is_some_and(|ip| ip.starts_with("10.")));
+    }
+    assert_eq!(
+        events[4]["detail"],
+        json!({ "changes": {
+            "name": { "from": "감사 대상", "to": "바뀐 이름" },
+            "email": { "from": null, "to": "a@example.com" },
+            "role": { "from": "editor", "to": "owner" }
+        } })
+    );
+    assert_eq!(events[3]["detail"], json!({ "wasLocked": false }));
+    assert_eq!(
+        events[5]["detail"],
+        json!({ "name": "감사 대상", "email": null, "role": "editor" })
+    );
+    // 비밀번호는 어디에도 남지 않는다
+    assert!(
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("temporaryPassword")
+    );
+
+    // 페이지: limit + before
+    let newest_id = events[0]["id"].as_i64().unwrap();
+    let response = send(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/audit-events?targetId={target_id}&limit=2&before={newest_id}"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    let page = json_body(response).await;
+    let page: Vec<&str> = page
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(page, ["account_disabled", "password_reset"]);
+
+    for query in [
+        "unknown=1",
+        "limit=0",
+        "limit=201",
+        "targetId=x",
+        "before=1&before=2",
+    ] {
+        let response = send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/admin/audit-events?{query}"),
+            Some(&owner),
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+    }
+}

@@ -222,6 +222,7 @@ fn account_endpoints() -> Vec<(Method, String)> {
         (Method::POST, format!("/api/v1/admin/accounts/{id}/unlock")),
         (Method::POST, format!("/api/v1/admin/accounts/{id}/disable")),
         (Method::POST, format!("/api/v1/admin/accounts/{id}/enable")),
+        (Method::GET, "/api/v1/admin/audit-events".to_owned()),
     ]
 }
 

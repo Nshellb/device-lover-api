@@ -1,14 +1,14 @@
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 
-use crate::admin_auth::{self, OwnerAuth};
+use crate::admin_auth::{self, AuditActor, ClientMeta, OwnerAuth};
 use crate::dto::{
-    AdminAccountResponse, CreateAdminAccountRequest, CreatedAdminAccountResponse,
-    ResetAdminPasswordResponse, UpdateAdminAccountRequest,
+    AdminAccountResponse, AdminAuditEventResponse, CreateAdminAccountRequest,
+    CreatedAdminAccountResponse, ResetAdminPasswordResponse, UpdateAdminAccountRequest,
 };
-use crate::error::ApiResult;
+use crate::error::{ApiResult, AppError};
 use crate::extract::AppJson;
 use crate::state::AppState;
 use uuid::Uuid;
@@ -47,11 +47,13 @@ pub(crate) async fn list_accounts(
 )]
 pub(crate) async fn create_account(
     OwnerAuth(owner): OwnerAuth,
+    meta: ClientMeta,
     State(state): State<AppState>,
     AppJson(request): AppJson<CreateAdminAccountRequest>,
 ) -> ApiResult<(StatusCode, Json<CreatedAdminAccountResponse>)> {
+    let actor = AuditActor::admin(owner.admin_id, &meta);
     let (account, temporary_password) =
-        admin_auth::create_account(&state, owner.admin_id, &request).await?;
+        admin_auth::create_account(&state, &actor, &request).await?;
     Ok((
         StatusCode::CREATED,
         Json(CreatedAdminAccountResponse {
@@ -79,12 +81,14 @@ pub(crate) async fn create_account(
 )]
 pub(crate) async fn update_account(
     OwnerAuth(owner): OwnerAuth,
+    meta: ClientMeta,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     AppJson(request): AppJson<UpdateAdminAccountRequest>,
 ) -> ApiResult<Json<AdminAccountResponse>> {
+    let actor = AuditActor::admin(owner.admin_id, &meta);
     Ok(Json(
-        admin_auth::update_account(&state, owner.admin_id, id, &request).await?,
+        admin_auth::update_account(&state, &actor, id, &request).await?,
     ))
 }
 
@@ -104,10 +108,12 @@ pub(crate) async fn update_account(
 )]
 pub(crate) async fn reset_password(
     OwnerAuth(owner): OwnerAuth,
+    meta: ClientMeta,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<ResetAdminPasswordResponse>> {
-    let temporary_password = admin_auth::reset_password(&state, owner.admin_id, id).await?;
+    let actor = AuditActor::admin(owner.admin_id, &meta);
+    let temporary_password = admin_auth::reset_password(&state, &actor, id).await?;
     Ok(Json(ResetAdminPasswordResponse { temporary_password }))
 }
 
@@ -125,11 +131,13 @@ pub(crate) async fn reset_password(
     )
 )]
 pub(crate) async fn unlock_account(
-    OwnerAuth(_owner): OwnerAuth,
+    OwnerAuth(owner): OwnerAuth,
+    meta: ClientMeta,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<AdminAccountResponse>> {
-    Ok(Json(admin_auth::unlock_account(&state, id).await?))
+    let actor = AuditActor::admin(owner.admin_id, &meta);
+    Ok(Json(admin_auth::unlock_account(&state, &actor, id).await?))
 }
 
 #[utoipa::path(
@@ -149,12 +157,12 @@ pub(crate) async fn unlock_account(
 )]
 pub(crate) async fn disable_account(
     OwnerAuth(owner): OwnerAuth,
+    meta: ClientMeta,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<AdminAccountResponse>> {
-    Ok(Json(
-        admin_auth::disable_account(&state, owner.admin_id, id).await?,
-    ))
+    let actor = AuditActor::admin(owner.admin_id, &meta);
+    Ok(Json(admin_auth::disable_account(&state, &actor, id).await?))
 }
 
 #[utoipa::path(
@@ -171,11 +179,79 @@ pub(crate) async fn disable_account(
     )
 )]
 pub(crate) async fn enable_account(
-    OwnerAuth(_owner): OwnerAuth,
+    OwnerAuth(owner): OwnerAuth,
+    meta: ClientMeta,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<AdminAccountResponse>> {
-    Ok(Json(admin_auth::enable_account(&state, id).await?))
+    let actor = AuditActor::admin(owner.admin_id, &meta);
+    Ok(Json(admin_auth::enable_account(&state, &actor, id).await?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/audit-events",
+    tag = "admin-accounts",
+    security(("admin_bearer" = [])),
+    params(
+        ("targetId" = Option<Uuid>, Query, description = "Only events for this account"),
+        ("before" = Option<i64>, Query, description = "Events older than this id (last id of the previous page)"),
+        ("limit" = Option<i64>, Query, description = "1–200; defaults to 50")
+    ),
+    responses(
+        (status = 200, description = "Account management audit events, newest first", body = [AdminAuditEventResponse]),
+        (status = 400, body = crate::error::ErrorEnvelope),
+        (status = 401, body = crate::error::ErrorEnvelope),
+        (status = 403, description = "Owner only", body = crate::error::ErrorEnvelope)
+    )
+)]
+pub(crate) async fn list_audit_events(
+    OwnerAuth(_owner): OwnerAuth,
+    State(state): State<AppState>,
+    RawQuery(raw_query): RawQuery,
+) -> ApiResult<Json<Vec<AdminAuditEventResponse>>> {
+    let mut target_id = None;
+    let mut before = None;
+    let mut limit = None;
+    for (key, value) in url::form_urlencoded::parse(raw_query.unwrap_or_default().as_bytes()) {
+        let duplicate = match key.as_ref() {
+            "targetId" => target_id
+                .replace(
+                    value
+                        .parse::<Uuid>()
+                        .map_err(|_| AppError::Validation("targetId must be a UUID".into()))?,
+                )
+                .is_some(),
+            "before" => before
+                .replace(
+                    value
+                        .parse::<i64>()
+                        .map_err(|_| AppError::Validation("before must be an integer".into()))?,
+                )
+                .is_some(),
+            "limit" => limit
+                .replace(
+                    value
+                        .parse::<i64>()
+                        .map_err(|_| AppError::Validation("limit must be an integer".into()))?,
+                )
+                .is_some(),
+            _ => {
+                return Err(AppError::Validation(format!(
+                    "unsupported query parameter: {key}"
+                )));
+            }
+        };
+        if duplicate {
+            return Err(AppError::Validation(format!(
+                "query parameter may only appear once: {key}"
+            )));
+        }
+    }
+
+    Ok(Json(
+        admin_auth::list_audit_events(&state, target_id, before, limit).await?,
+    ))
 }
 
 pub fn router() -> Router<AppState> {
@@ -192,4 +268,5 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/accounts/{id}/unlock", post(unlock_account))
         .route("/api/v1/admin/accounts/{id}/disable", post(disable_account))
         .route("/api/v1/admin/accounts/{id}/enable", post(enable_account))
+        .route("/api/v1/admin/audit-events", get(list_audit_events))
 }

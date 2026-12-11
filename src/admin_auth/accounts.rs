@@ -4,6 +4,9 @@ use chrono::{DateTime, Utc};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+use serde_json::json;
+
+use super::audit::{self, AuditAction, AuditActor};
 use super::{AdminRole, normalize_login_id, validate_login_id, validate_password};
 use crate::auth::hash_password;
 use crate::dto::{
@@ -90,7 +93,7 @@ pub async fn get_account(state: &AppState, id: Uuid) -> Result<AdminAccountRespo
 /// 이 응답에서 한 번만 볼 수 있다. 새 계정은 첫 로그인 때 비밀번호 변경이 강제된다.
 pub async fn create_account(
     state: &AppState,
-    created_by: Uuid,
+    actor: &AuditActor,
     request: &CreateAdminAccountRequest,
 ) -> Result<(AdminAccountResponse, String), AppError> {
     let login_id = normalize_login_id(&request.login_id);
@@ -101,6 +104,7 @@ pub async fn create_account(
     let temporary_password = generate_temporary_password();
     let password_hash = hash_password(&temporary_password)?;
 
+    let mut tx = state.db.begin().await?;
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO admin_users
              (login_id, name, email, password_hash, role, must_change_password, created_by)
@@ -112,8 +116,8 @@ pub async fn create_account(
     .bind(email)
     .bind(password_hash)
     .bind(request.role.as_str())
-    .bind(created_by)
-    .fetch_one(&state.db)
+    .bind(actor.admin_id)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|error| match &error {
         sqlx::Error::Database(db) if db.code().as_deref() == Some("23505") => {
@@ -121,6 +125,15 @@ pub async fn create_account(
         }
         _ => AppError::Database(error),
     })?;
+    audit::record(
+        &mut *tx,
+        actor,
+        AuditAction::AccountCreated,
+        id,
+        json!({ "name": name, "email": email, "role": request.role }),
+    )
+    .await?;
+    tx.commit().await?;
 
     Ok((get_account(state, id).await?, temporary_password))
 }
@@ -130,7 +143,7 @@ pub async fn create_account(
 /// - 활성 owner가 한 명도 남지 않게 되는 강등은 막는다.
 pub async fn update_account(
     state: &AppState,
-    actor_id: Uuid,
+    actor: &AuditActor,
     target_id: Uuid,
     request: &UpdateAdminAccountRequest,
 ) -> Result<AdminAccountResponse, AppError> {
@@ -146,8 +159,8 @@ pub async fn update_account(
     if request.role.is_some() {
         lock_owner_guard(&mut tx).await?;
     }
-    let current_role: String =
-        sqlx::query_scalar("SELECT role FROM admin_users WHERE id = $1 FOR UPDATE")
+    let (current_name, current_email, current_role): (String, Option<String>, String) =
+        sqlx::query_as("SELECT name, email, role FROM admin_users WHERE id = $1 FOR UPDATE")
             .bind(target_id)
             .fetch_optional(&mut *tx)
             .await?
@@ -156,7 +169,7 @@ pub async fn update_account(
     let role_changed = request.role.is_some_and(|role| role != current_role);
 
     if role_changed {
-        if target_id == actor_id {
+        if actor.admin_id == Some(target_id) {
             return Err(AppError::Validation("cannot change your own role".into()));
         }
         if current_role == AdminRole::Owner {
@@ -183,6 +196,30 @@ pub async fn update_account(
     if role_changed {
         revoke_all_sessions(&mut tx, target_id, "role_changed").await?;
     }
+
+    let mut changes = serde_json::Map::new();
+    if let Some(name) = name.filter(|name| *name != current_name) {
+        changes.insert("name".into(), json!({ "from": current_name, "to": name }));
+    }
+    if let Some(email) = email.filter(|email| *email != current_email.as_deref()) {
+        changes.insert(
+            "email".into(),
+            json!({ "from": current_email, "to": email }),
+        );
+    }
+    if let Some(role) = request.role.filter(|_| role_changed) {
+        changes.insert("role".into(), json!({ "from": current_role, "to": role }));
+    }
+    if !changes.is_empty() {
+        audit::record(
+            &mut *tx,
+            actor,
+            AuditAction::AccountUpdated,
+            target_id,
+            json!({ "changes": changes }),
+        )
+        .await?;
+    }
     tx.commit().await?;
 
     get_account(state, target_id).await
@@ -192,10 +229,10 @@ pub async fn update_account(
 /// 비밀번호 변경이 강제된다. 본인 비밀번호는 /me/password로 바꾼다.
 pub async fn reset_password(
     state: &AppState,
-    actor_id: Uuid,
+    actor: &AuditActor,
     target_id: Uuid,
 ) -> Result<String, AppError> {
-    if target_id == actor_id {
+    if actor.admin_id == Some(target_id) {
         return Err(AppError::Validation(
             "use /api/v1/admin/me/password to change your own password".into(),
         ));
@@ -221,6 +258,14 @@ pub async fn reset_password(
     }
 
     revoke_all_sessions(&mut tx, target_id, "password_reset").await?;
+    audit::record(
+        &mut *tx,
+        actor,
+        AuditAction::PasswordReset,
+        target_id,
+        json!({}),
+    )
+    .await?;
     tx.commit().await?;
 
     Ok(temporary_password)
@@ -229,18 +274,32 @@ pub async fn reset_password(
 /// 로그인 실패 잠금을 푼다. 비밀번호와 세션은 그대로 둔다.
 pub async fn unlock_account(
     state: &AppState,
+    actor: &AuditActor,
     target_id: Uuid,
 ) -> Result<AdminAccountResponse, AppError> {
-    let updated = sqlx::query(
-        "UPDATE admin_users SET locked_until = NULL, failures_reset_at = now() WHERE id = $1",
+    let mut tx = state.db.begin().await?;
+    // 잠겨 있지 않아도 실패 집계는 초기화되므로 기록은 남긴다.
+    let was_locked: bool = sqlx::query_scalar(
+        "UPDATE admin_users u
+         SET locked_until = NULL, failures_reset_at = now()
+         FROM (SELECT id, COALESCE(locked_until > now(), false) AS was_locked
+               FROM admin_users WHERE id = $1 FOR UPDATE) before
+         WHERE u.id = before.id
+         RETURNING before.was_locked",
     )
     .bind(target_id)
-    .execute(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
-    .rows_affected();
-    if updated == 0 {
-        return Err(AppError::NotFound);
-    }
+    .ok_or(AppError::NotFound)?;
+    audit::record(
+        &mut *tx,
+        actor,
+        AuditAction::AccountUnlocked,
+        target_id,
+        json!({ "wasLocked": was_locked }),
+    )
+    .await?;
+    tx.commit().await?;
 
     get_account(state, target_id).await
 }
@@ -252,10 +311,10 @@ pub async fn unlock_account(
 /// - 이미 비활성이면 그대로 돌려준다(재시도 안전).
 pub async fn disable_account(
     state: &AppState,
-    actor_id: Uuid,
+    actor: &AuditActor,
     target_id: Uuid,
 ) -> Result<AdminAccountResponse, AppError> {
-    if target_id == actor_id {
+    if actor.admin_id == Some(target_id) {
         return Err(AppError::Validation(
             "cannot disable your own account".into(),
         ));
@@ -280,10 +339,18 @@ pub async fn disable_account(
              WHERE id = $1",
         )
         .bind(target_id)
-        .bind(actor_id)
+        .bind(actor.admin_id)
         .execute(&mut *tx)
         .await?;
         revoke_all_sessions(&mut tx, target_id, "disabled").await?;
+        audit::record(
+            &mut *tx,
+            actor,
+            AuditAction::AccountDisabled,
+            target_id,
+            json!({}),
+        )
+        .await?;
     }
     tx.commit().await?;
 
@@ -294,17 +361,32 @@ pub async fn disable_account(
 /// 비밀번호 초기화를 함께 쓰면 된다. 이미 활성이면 그대로 돌려준다.
 pub async fn enable_account(
     state: &AppState,
+    actor: &AuditActor,
     target_id: Uuid,
 ) -> Result<AdminAccountResponse, AppError> {
-    sqlx::query(
+    let mut tx = state.db.begin().await?;
+    let enabled = sqlx::query(
         "UPDATE admin_users
          SET status = 'active', disabled_at = NULL, disabled_by = NULL,
              locked_until = NULL, failures_reset_at = now(), updated_at = now()
          WHERE id = $1 AND status = 'disabled'",
     )
     .bind(target_id)
-    .execute(&state.db)
-    .await?;
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
+    if enabled {
+        audit::record(
+            &mut *tx,
+            actor,
+            AuditAction::AccountEnabled,
+            target_id,
+            json!({}),
+        )
+        .await?;
+    }
+    tx.commit().await?;
     // 0행이면 없는 계정(404)이거나 이미 활성(현재 상태)이다. 어느 쪽이든 get_account가 맞게 답한다.
     get_account(state, target_id).await
 }
@@ -330,21 +412,22 @@ pub async fn recover_account(
     let mut tx = db.begin().await?;
     lock_owner_guard(&mut tx).await?;
 
-    let row: Option<(Uuid, String)> = sqlx::query_as(
-        "UPDATE admin_users
+    let row: Option<(Uuid, String, String)> = sqlx::query_as(
+        "UPDATE admin_users u
          SET status = 'active', disabled_at = NULL, disabled_by = NULL,
-             role = CASE WHEN $3 THEN 'owner' ELSE role END,
+             role = CASE WHEN $3 THEN 'owner' ELSE u.role END,
              password_hash = $2, must_change_password = true, password_changed_at = now(),
              locked_until = NULL, failures_reset_at = now(), updated_at = now()
-         WHERE login_id = $1
-         RETURNING id, role",
+         FROM (SELECT id, role FROM admin_users WHERE login_id = $1 FOR UPDATE) before
+         WHERE u.id = before.id
+         RETURNING u.id, u.role, before.role",
     )
     .bind(&login_id)
     .bind(password_hash)
     .bind(make_owner)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((id, role)) = row else {
+    let Some((id, role, role_before)) = row else {
         return Err(AppError::NotFound);
     };
 
@@ -356,6 +439,14 @@ pub async fn recover_account(
     .bind(id)
     .bind(&login_id)
     .execute(&mut *tx)
+    .await?;
+    audit::record(
+        &mut *tx,
+        &AuditActor::console(),
+        AuditAction::AccountRecovered,
+        id,
+        json!({ "madeOwner": make_owner, "roleBefore": role_before }),
+    )
     .await?;
     tx.commit().await?;
 

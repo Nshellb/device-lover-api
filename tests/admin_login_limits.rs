@@ -361,6 +361,19 @@ async fn admin_recover_restores_a_disabled_locked_account_as_owner() {
     .unwrap();
     assert_eq!(event, 1);
 
+    // 감사 기록: 행위자 없음(콘솔), 이전 권한
+    let (actor_id, detail): (Option<Uuid>, Value) = sqlx::query_as(
+        "SELECT e.actor_id, e.detail FROM admin_audit_events e
+         JOIN admin_users t ON t.id = e.target_id
+         WHERE t.login_id = $1 AND e.action = 'account_recovered'",
+    )
+    .bind(&login_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(actor_id.is_none());
+    assert_eq!(detail, json!({ "madeOwner": true, "roleBefore": "editor" }));
+
     assert!(matches!(
         recover_account(&pool, &unique_login_id(), false).await,
         Err(AppError::NotFound)

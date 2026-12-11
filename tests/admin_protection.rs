@@ -1,52 +1,63 @@
-//! 3단계: 관리자 API 보호 범위. AdminAuth는 AT 서명만 검증하므로 DB 없이 돈다.
+//! 관리자 API 보호 범위. AdminAuth는 AT 서명에 더해 세션·계정 상태를 DB에서 확인한다.
+//! 무토큰·공개 API·없는 라우트 검사는 DB 없이, 나머지는 DATABASE_URL이 있을 때만 돈다.
+mod support;
+
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header::AUTHORIZATION, header::CONTENT_TYPE};
-use device_lover_api::admin_auth::{AdminRole, encode_access_token};
+use device_lover_api::admin_auth::AdminRole;
 use device_lover_api::build_app;
 use device_lover_api::config::{AdminAuthSettings, Settings};
 use device_lover_api::state::AppState;
 use http_body_util::BodyExt;
+use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use support::{ADMIN_JWT_SECRET, insert_admin_session, sessionless_token};
 use tower::ServiceExt;
-use uuid::Uuid;
 
 const UNUSED_DATABASE_URL: &str = "postgres://postgres:postgres@127.0.0.1/device_lover_unused";
-const ADMIN_JWT_SECRET: &str = "test-admin-jwt-secret-at-least-32-bytes";
 const SOME_ID: &str = "00000000-0000-0000-0000-000000000000";
 
-fn test_app() -> Router {
+fn app_with(database_url: &str) -> (Router, PgPool) {
     let settings = Settings {
         host: [0, 0, 0, 0].into(),
         port: 0,
-        database_url: UNUSED_DATABASE_URL.to_owned(),
+        database_url: database_url.to_owned(),
         admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
     };
     let pool = PgPoolOptions::new()
-        .acquire_timeout(Duration::from_millis(200))
-        .connect_lazy(UNUSED_DATABASE_URL)
+        .acquire_timeout(Duration::from_millis(1000))
+        .connect_lazy(database_url)
         .unwrap();
-    build_app(AppState::new(settings, pool), Duration::from_secs(5))
-}
-
-fn token(must_change_password: bool) -> String {
-    token_with_role(AdminRole::Editor, must_change_password)
-}
-
-fn token_with_role(role: AdminRole, must_change_password: bool) -> String {
-    encode_access_token(
-        ADMIN_JWT_SECRET,
-        chrono::Duration::minutes(15),
-        chrono::Utc::now(),
-        Uuid::new_v4(),
-        Uuid::new_v4(),
-        role,
-        must_change_password,
+    (
+        build_app(
+            AppState::new(settings, pool.clone()),
+            Duration::from_secs(5),
+        ),
+        pool,
     )
-    .unwrap()
-    .0
+}
+
+/// DB 없이 도는 검사(무토큰 401, 공개 API, 없는 라우트)용.
+fn test_app() -> Router {
+    app_with(UNUSED_DATABASE_URL).0
+}
+
+/// 세션 확인까지 필요한 검사용. DATABASE_URL이 없거나 닿지 않으면 건너뛴다.
+async fn connected_app() -> Option<(Router, PgPool)> {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("skipping admin protection DB test: DATABASE_URL is not set");
+        return None;
+    };
+    let (app, pool) = app_with(&database_url);
+    if let Err(error) = pool.acquire().await {
+        eprintln!("skipping admin protection DB test: database is unreachable: {error}");
+        return None;
+    }
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    Some((app, pool))
 }
 
 async fn call(
@@ -133,22 +144,26 @@ async fn admin_endpoints_require_admin_token() {
 
 #[tokio::test]
 async fn admin_endpoints_reject_accounts_that_must_change_password() {
-    let app = test_app();
-    let token = token(true);
+    let Some((app, pool)) = connected_app().await else {
+        return;
+    };
+    let admin = insert_admin_session(&pool, "editor", true).await;
     for (method, uri) in protected_endpoints() {
-        let (status, code) = call(&app, method.clone(), &uri, Some(&token)).await;
+        let (status, code) = call(&app, method.clone(), &uri, Some(&admin.token)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
         assert_eq!(code, "password_change_required", "{method} {uri}");
     }
 }
 
 #[tokio::test]
-async fn valid_admin_token_passes_the_auth_gate() {
-    let app = test_app();
-    let token = token(false);
+async fn valid_admin_session_passes_the_auth_gate() {
+    let Some((app, pool)) = connected_app().await else {
+        return;
+    };
+    let admin = insert_admin_session(&pool, "editor", false).await;
     for (method, uri) in protected_endpoints() {
-        // DB가 없으니 인증 다음 단계(검증 400 / DB 503 등)에서 멈추면 된다.
-        let (status, _) = call(&app, method.clone(), &uri, Some(&token)).await;
+        // 인증 다음 단계(검증 400 / 없음 404 등)에서 멈추면 된다.
+        let (status, _) = call(&app, method.clone(), &uri, Some(&admin.token)).await;
         assert!(
             status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN,
             "{method} {uri} -> {status}"
@@ -194,13 +209,9 @@ async fn removed_fo_user_routes_are_gone() {
     }
 }
 
-#[tokio::test]
-async fn account_management_is_owner_only() {
-    let app = test_app();
-    let editor = token_with_role(AdminRole::Editor, false);
-    let owner = token_with_role(AdminRole::Owner, false);
+fn account_endpoints() -> Vec<(Method, String)> {
     let id = SOME_ID;
-    for (method, uri) in [
+    vec![
         (Method::GET, "/api/v1/admin/accounts".to_owned()),
         (Method::POST, "/api/v1/admin/accounts".to_owned()),
         (Method::PATCH, format!("/api/v1/admin/accounts/{id}")),
@@ -209,17 +220,152 @@ async fn account_management_is_owner_only() {
             format!("/api/v1/admin/accounts/{id}/reset-password"),
         ),
         (Method::POST, format!("/api/v1/admin/accounts/{id}/unlock")),
-    ] {
-        let uri = uri.as_str();
-        let (status, _) = call(&app, method.clone(), uri, None).await;
+    ]
+}
+
+#[tokio::test]
+async fn account_management_is_owner_only() {
+    let app = test_app();
+    for (method, uri) in account_endpoints() {
+        let (status, _) = call(&app, method.clone(), &uri, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
-        let (status, code) = call(&app, method.clone(), uri, Some(&editor)).await;
+    }
+
+    let Some((app, pool)) = connected_app().await else {
+        return;
+    };
+    let editor = insert_admin_session(&pool, "editor", false).await;
+    let owner = insert_admin_session(&pool, "owner", false).await;
+    for (method, uri) in account_endpoints() {
+        let (status, code) = call(&app, method.clone(), &uri, Some(&editor.token)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
         assert_eq!(code, "forbidden", "{method} {uri}");
-        let (status, _) = call(&app, method.clone(), uri, Some(&owner)).await;
+        let (status, _) = call(&app, method.clone(), &uri, Some(&owner.token)).await;
         assert!(
             status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN,
             "{method} {uri} -> {status}"
         );
     }
+}
+
+/// 서명이 맞는 AT라도 세션·계정 상태가 바뀌면 다음 요청부터 바로 반영된다(AT 만료를 기다리지 않음).
+#[tokio::test]
+async fn session_and_account_changes_apply_to_the_next_request() {
+    let Some((app, pool)) = connected_app().await else {
+        return;
+    };
+    let brands = "/api/v1/brands";
+    let accounts = "/api/v1/admin/accounts";
+    let exec = |sql: &'static str, id: uuid::Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+        }
+    };
+
+    // DB에 세션이 없는 AT, 다른 사람의 세션 id를 넣은 AT
+    let token = sessionless_token(AdminRole::Owner);
+    assert_eq!(
+        call(&app, Method::GET, brands, Some(&token)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let victim = insert_admin_session(&pool, "owner", false).await;
+    let forged = device_lover_api::admin_auth::encode_access_token(
+        ADMIN_JWT_SECRET,
+        chrono::Duration::minutes(15),
+        chrono::Utc::now(),
+        uuid::Uuid::new_v4(),
+        victim.session_id,
+        AdminRole::Owner,
+        false,
+    )
+    .unwrap()
+    .0;
+    assert_eq!(
+        call(&app, Method::GET, brands, Some(&forged)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // 세션 폐기(로그아웃·권한 변경·비번 초기화) → 401
+    let admin = insert_admin_session(&pool, "editor", false).await;
+    assert_eq!(
+        call(&app, Method::GET, brands, Some(&admin.token)).await.0,
+        StatusCode::OK
+    );
+    exec(
+        "UPDATE admin_sessions SET revoked_at = now() WHERE id = $1",
+        admin.session_id,
+    )
+    .await;
+    assert_eq!(
+        call(&app, Method::GET, brands, Some(&admin.token)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // 세션 절대 만료 → 401
+    let admin = insert_admin_session(&pool, "editor", false).await;
+    exec(
+        "UPDATE admin_sessions SET absolute_expires_at = now() - interval '1 second' WHERE id = $1",
+        admin.session_id,
+    )
+    .await;
+    assert_eq!(
+        call(&app, Method::GET, brands, Some(&admin.token)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // 계정 비활성화 → 401
+    let admin = insert_admin_session(&pool, "editor", false).await;
+    exec(
+        "UPDATE admin_users SET status = 'disabled' WHERE id = $1",
+        admin.id,
+    )
+    .await;
+    assert_eq!(
+        call(&app, Method::GET, brands, Some(&admin.token)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // 권한: AT의 role이 아니라 DB의 현재 값을 쓴다
+    let owner = insert_admin_session(&pool, "owner", false).await;
+    assert_eq!(
+        call(&app, Method::GET, accounts, Some(&owner.token))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    exec(
+        "UPDATE admin_users SET role = 'editor' WHERE id = $1",
+        owner.id,
+    )
+    .await;
+    assert_eq!(
+        call(&app, Method::GET, accounts, Some(&owner.token))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // 비밀번호 변경 필요 여부도 DB 값: 비번 초기화로 켜지면 바로 막히고, 변경으로 꺼지면 바로 풀린다
+    let admin = insert_admin_session(&pool, "editor", false).await;
+    exec(
+        "UPDATE admin_users SET must_change_password = true WHERE id = $1",
+        admin.id,
+    )
+    .await;
+    let (status, code) = call(&app, Method::GET, brands, Some(&admin.token)).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (StatusCode::FORBIDDEN, "password_change_required")
+    );
+    let admin = insert_admin_session(&pool, "editor", true).await;
+    exec(
+        "UPDATE admin_users SET must_change_password = false WHERE id = $1",
+        admin.id,
+    )
+    .await;
+    assert_eq!(
+        call(&app, Method::GET, brands, Some(&admin.token)).await.0,
+        StatusCode::OK
+    );
 }

@@ -1,3 +1,5 @@
+mod support;
+
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -15,22 +17,6 @@ use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const ADMIN_JWT_SECRET: &str = "test-admin-jwt-secret-at-least-32-bytes";
-
-// 관리자 API는 AT만 검증하므로(세션 DB 조회 없음) 테스트용 AT를 직접 만든다.
-fn admin_bearer() -> String {
-    let (token, _) = device_lover_api::admin_auth::encode_access_token(
-        ADMIN_JWT_SECRET,
-        chrono::Duration::minutes(15),
-        chrono::Utc::now(),
-        uuid::Uuid::new_v4(),
-        uuid::Uuid::new_v4(),
-        device_lover_api::admin_auth::AdminRole::Editor,
-        false,
-    )
-    .unwrap();
-    format!("Bearer {token}")
-}
 const UNUSED_DATABASE_URL: &str = "postgres://postgres:postgres@127.0.0.1/device_lover_test";
 
 fn test_app(database_url: &str) -> (Router, PgPool) {
@@ -39,7 +25,7 @@ fn test_app(database_url: &str) -> (Router, PgPool) {
         port: 0,
         database_url: database_url.to_owned(),
         admin: device_lover_api::config::AdminAuthSettings::new(
-            "test-admin-jwt-secret-at-least-32-bytes".to_owned(),
+            support::ADMIN_JWT_SECRET.to_owned(),
         ),
     };
     let pool = PgPoolOptions::new()
@@ -56,7 +42,10 @@ async fn send(app: &Router, method: Method, uri: &str) -> Response {
             Request::builder()
                 .method(method)
                 .uri(uri)
-                .header(axum::http::header::AUTHORIZATION, admin_bearer())
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    support::shared_editor_bearer(),
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -83,8 +72,22 @@ fn with_query(pairs: &[(&str, &str)]) -> String {
 }
 
 #[tokio::test]
-async fn camera_query_validation_happens_before_database_access() {
-    let (app, _) = test_app(UNUSED_DATABASE_URL);
+async fn admin_camera_query_validation_rejects_bad_queries() {
+    // 관리자 인증이 세션을 DB에서 확인하므로 검증 단계까지 가려면 DB가 필요하다.
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("skipping camera validation test: DATABASE_URL is not set");
+        return;
+    };
+    let (app, pool) = test_app(&database_url);
+    if let Err(error) = pool.acquire().await {
+        eprintln!("skipping camera validation test: database is unreachable: {error}");
+        return;
+    }
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("migrations should succeed");
+    support::ensure_shared_editor(&pool).await;
     for query in [
         "unknown=1",
         "q=5d&q=6d",
@@ -124,6 +127,7 @@ async fn camera_query_validation_happens_before_database_access() {
 
 #[tokio::test]
 async fn admin_camera_list_stays_read_only_and_camera_writes_are_scoped_to_by_id() {
+    // 405·404는 라우팅에서 끝나 인증·DB까지 가지 않는다.
     let (app, _) = test_app(UNUSED_DATABASE_URL);
     // /api/v1/admin/cameras is the list endpoint only — no write methods.
     for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
@@ -168,6 +172,7 @@ async fn camera_seed_filtering_and_pagination_work_with_database() {
         .run(&pool)
         .await
         .expect("camera schema and seed migrations should succeed");
+    support::ensure_shared_editor(&pool).await;
 
     let all = get_json(&app, "/api/v1/admin/cameras").await;
     assert_eq!(get_json(&app, "/api/v1/cameras").await, all);

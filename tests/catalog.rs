@@ -1,3 +1,5 @@
+mod support;
+
 use std::time::Duration;
 
 use axum::Router;
@@ -21,7 +23,7 @@ fn test_app(database_url: &str) -> Result<(Router, PgPool), sqlx::Error> {
         port: 0,
         database_url: database_url.to_owned(),
         admin: device_lover_api::config::AdminAuthSettings::new(
-            "test-admin-jwt-secret-at-least-32-bytes".to_owned(),
+            support::ADMIN_JWT_SECRET.to_owned(),
         ),
     };
     let pool = PgPoolOptions::new()
@@ -31,29 +33,15 @@ fn test_app(database_url: &str) -> Result<(Router, PgPool), sqlx::Error> {
     Ok((build_app(state, Duration::from_secs(5)), pool))
 }
 
-const ADMIN_JWT_SECRET: &str = "test-admin-jwt-secret-at-least-32-bytes";
-
-// 관리자 API는 AT만 검증하므로(세션 DB 조회 없음) 테스트용 AT를 직접 만든다.
-fn admin_bearer() -> String {
-    let (token, _) = device_lover_api::admin_auth::encode_access_token(
-        ADMIN_JWT_SECRET,
-        chrono::Duration::minutes(15),
-        chrono::Utc::now(),
-        uuid::Uuid::new_v4(),
-        uuid::Uuid::new_v4(),
-        device_lover_api::admin_auth::AdminRole::Editor,
-        false,
-    )
-    .unwrap();
-    format!("Bearer {token}")
-}
-
 async fn get(app: &Router, uri: &str) -> Response {
     app.clone()
         .oneshot(
             Request::builder()
                 .uri(uri)
-                .header(axum::http::header::AUTHORIZATION, admin_bearer())
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    support::shared_editor_bearer(),
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -67,18 +55,12 @@ async fn response_json(response: Response) -> Value {
 }
 
 #[tokio::test]
-async fn validation_errors_do_not_require_database_access() {
+async fn public_validation_errors_do_not_require_database_access() {
     let (app, _) = test_app(UNUSED_DATABASE_URL).unwrap();
 
     for uri in [
         "/api/v1/devices?unknown=1",
         "/api/v1/devices?category=camera",
-        "/api/v1/admin/devices?category=camera",
-        "/api/v1/admin/devices?search_field=slug",
-        "/api/v1/admin/devices?publication_status=private",
-        "/api/v1/admin/devices?sort=updated_at_desc",
-        "/api/v1/admin/devices?brand=Samsung",
-        "/api/v1/admin/device-brands?unexpected=1",
         "/api/v1/devices?page=0",
         "/api/v1/devices?page=1&page=2",
         "/api/v1/comparisons",
@@ -117,6 +99,7 @@ async fn catalog_migration_and_empty_responses_work_with_database() {
         .run(&pool)
         .await
         .expect("catalog migration should succeed");
+    support::ensure_shared_editor(&pool).await;
 
     let schema_response = get(&app, "/api/v1/catalog/schema").await;
     assert_eq!(schema_response.status(), StatusCode::OK);
@@ -137,4 +120,19 @@ async fn catalog_migration_and_empty_responses_work_with_database() {
     let home = response_json(home_response).await;
     assert_eq!(home["schemaVersion"], 1);
     assert!(home["devices"].as_array().unwrap().len() <= 2);
+
+    // 관리자 목록 쿼리 검증(인증이 세션을 DB에서 확인하므로 DB 테스트에 둔다)
+    for uri in [
+        "/api/v1/admin/devices?category=camera",
+        "/api/v1/admin/devices?search_field=slug",
+        "/api/v1/admin/devices?publication_status=private",
+        "/api/v1/admin/devices?sort=updated_at_desc",
+        "/api/v1/admin/devices?brand=Samsung",
+        "/api/v1/admin/device-brands?unexpected=1",
+    ] {
+        let response = get(&app, uri).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        let body = response_json(response).await;
+        assert_eq!(body["error"]["code"], "validation_error", "{uri}");
+    }
 }

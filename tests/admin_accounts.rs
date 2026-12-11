@@ -461,7 +461,7 @@ async fn unlock_clears_login_lock() {
 
 /// 마지막 활성 owner 보호는 다른 owner가 없는 DB가 필요해 일회용 DB를 만든다.
 #[tokio::test]
-async fn last_active_owner_cannot_be_demoted() {
+async fn concurrent_mutual_demotion_keeps_one_active_owner() {
     let Some((_app, pool)) = connected_test_app().await else {
         return;
     };
@@ -485,42 +485,44 @@ async fn last_active_owner_cannot_be_demoted() {
     let first = insert_admin(&scratch_pool, "owner").await;
     let second = insert_admin(&scratch_pool, "owner").await;
     let first_token = access_token(&app, &first).await;
-    let second_id = account_id(&scratch_pool, &second).await;
+    let second_token = access_token(&app, &second).await;
     let first_id = account_id(&scratch_pool, &first).await;
+    let second_id = account_id(&scratch_pool, &second).await;
 
-    // owner 2명 → 한 명 강등은 가능
-    let response = send(
-        &app,
-        Method::PATCH,
-        &format!("/api/v1/admin/accounts/{second_id}"),
-        Some(&first_token),
-        Some(json!({ "role": "editor" })),
+    // 오너 둘이 서로를 동시에 강등해도 한쪽만 성공하고 활성 오너는 1명 남는다.
+    // 진 쪽은 인증 시점에 이미 editor면 403, 트랜잭션 안에서 막히면 409.
+    let demote = |token: String, target: Uuid| {
+        let app = app.clone();
+        async move {
+            send(
+                &app,
+                Method::PATCH,
+                &format!("/api/v1/admin/accounts/{target}"),
+                Some(&token),
+                Some(json!({ "role": "editor" })),
+            )
+            .await
+            .status()
+        }
+    };
+    let (a, b) = tokio::join!(
+        demote(first_token, second_id),
+        demote(second_token, first_id)
+    );
+    let mut statuses = [a, b];
+    statuses.sort();
+    assert_eq!(statuses[0], StatusCode::OK, "{statuses:?}");
+    assert!(
+        [StatusCode::FORBIDDEN, StatusCode::CONFLICT].contains(&statuses[1]),
+        "{statuses:?}"
+    );
+    let owners: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM admin_users WHERE role = 'owner' AND status = 'active'",
     )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-
-    // 남은 owner(first)는 본인이라 못 바꾸고, 다른 owner가 강등하려 해도 막혀야 한다.
-    // second를 다시 owner로 올려 first를 강등하게 한 뒤, first가 second를 강등하는 상황을 만든다.
-    sqlx::query("UPDATE admin_users SET role = 'owner' WHERE id = $1")
-        .bind(second_id)
-        .execute(&scratch_pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE admin_users SET status = 'disabled' WHERE id = $1")
-        .bind(first_id)
-        .execute(&scratch_pool)
-        .await
-        .unwrap();
-    // first는 비활성이지만 AT는 아직 유효(stateless) — 활성 owner는 second 하나뿐이다.
-    let response = send(
-        &app,
-        Method::PATCH,
-        &format!("/api/v1/admin/accounts/{second_id}"),
-        Some(&first_token),
-        Some(json!({ "role": "editor" })),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
+    .fetch_one(&scratch_pool)
+    .await
+    .unwrap();
+    assert_eq!(owners, 1);
 
     scratch_pool.close().await;
     let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS {scratch} WITH (FORCE)"))

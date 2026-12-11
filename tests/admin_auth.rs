@@ -161,6 +161,11 @@ async fn login_me_and_refresh_rotation_with_reuse_detection() {
     let second_rt = rotated["refreshToken"].as_str().unwrap().to_owned();
     assert_ne!(second_rt, first_rt);
 
+    // grace 안에 최신 RT로 다시 와도 또 회전하지 않는다(AT만).
+    let response = refresh(&app, &second_rt).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(json_body(response).await["refreshToken"].is_null());
+
     // grace 안의 직전 RT: AT만 재발급, RT는 null
     let response = refresh(&app, &first_rt).await;
     assert_eq!(response.status(), StatusCode::OK);

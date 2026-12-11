@@ -188,6 +188,21 @@ pub async fn refresh(
         let user = load_active_user(&mut *tx, session.admin_user_id).await?;
         let role = parse_role(&user.role)?;
 
+        // grace 안에 이미 한 번 회전했다면 또 회전하지 않는다. 연달아 회전하면 그 사이에
+        // 출발한 요청이 두 단계 전 RT를 들고 와 prev와도 안 맞아 401을 받는다.
+        if within_grace(session.rotated_at, now) {
+            tx.commit().await?;
+            return issue(
+                settings,
+                now,
+                &user,
+                role,
+                session.id,
+                None,
+                session.idle_expires_at,
+            );
+        }
+
         let new_token = generate_refresh_token();
         let idle_expires_at = (now + settings.refresh_idle_ttl).min(session.absolute_expires_at);
         sqlx::query(
@@ -231,11 +246,7 @@ pub async fn refresh(
         return Err(AppError::Unauthorized);
     }
 
-    let within_grace = session
-        .rotated_at
-        .is_some_and(|rotated_at| now - rotated_at <= Duration::seconds(REFRESH_GRACE_SECONDS));
-
-    if within_grace {
+    if within_grace(session.rotated_at, now) {
         let user = load_active_user(&mut *tx, session.admin_user_id).await?;
         let role = parse_role(&user.role)?;
         tx.commit().await?;
@@ -543,6 +554,11 @@ async fn record_event(
     .await?;
 
     Ok(())
+}
+
+fn within_grace(rotated_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    rotated_at
+        .is_some_and(|rotated_at| now - rotated_at <= Duration::seconds(REFRESH_GRACE_SECONDS))
 }
 
 fn parse_role(role: &str) -> Result<AdminRole, AppError> {

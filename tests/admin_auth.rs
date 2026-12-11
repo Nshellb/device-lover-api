@@ -177,7 +177,7 @@ async fn login_me_and_refresh_rotation_with_reuse_detection() {
     assert!(grace["accessToken"].is_string());
     assert!(grace["refreshToken"].is_null());
 
-    // grace 밖의 직전 RT 재사용 → 세션 폐기, 최신 RT도 더는 못 씀
+    // grace 밖의 직전 RT 재사용(새 RT는 이미 쓰였으니 응답 유실이 아니다) → 세션 폐기, 최신 RT도 더는 못 씀
     sqlx::query(
         "UPDATE admin_sessions SET rotated_at = now() - interval '1 minute'
          WHERE admin_user_id = (SELECT id FROM admin_users WHERE login_id = $1)",
@@ -214,6 +214,94 @@ async fn login_me_and_refresh_rotation_with_reuse_detection() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// 시간이 흐른 것처럼 세션의 회전 시각들을 함께 1분 앞당긴다(서로 같던 값은 같게 유지).
+async fn age_session(pool: &sqlx::PgPool, login_id: &str) {
+    sqlx::query(
+        "UPDATE admin_sessions
+         SET rotated_at = rotated_at - interval '1 minute',
+             last_used_at = last_used_at - interval '1 minute',
+             recovered_at = recovered_at - interval '1 minute'
+         WHERE admin_user_id = (SELECT id FROM admin_users WHERE login_id = $1)",
+    )
+    .bind(login_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn count_events(pool: &sqlx::PgPool, login_id: &str, event: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM admin_login_events WHERE login_id = $1 AND event = $2")
+        .bind(login_id)
+        .bind(event)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn refreshed_rt(app: &Router, refresh_token: &str) -> String {
+    let response = refresh(app, refresh_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    json_body(response).await["refreshToken"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn lost_rotation_is_recovered_once_and_abandoned_rt_counts_as_reuse() {
+    let Some((app, pool)) = connected_test_app().await else {
+        return;
+    };
+    let login_id = insert_admin(&pool, "editor", false).await;
+    let response = login(&app, &login_id, PASSWORD).await;
+    let first_rt = json_body(response).await["refreshToken"].as_str().unwrap().to_owned();
+
+    // 회전 응답(second_rt)을 브라우저가 못 받았다 → grace가 지난 뒤 first_rt로 다시 온다.
+    let lost_rt = refreshed_rt(&app, &first_rt).await;
+    age_session(&pool, &login_id).await;
+    let response = refresh(&app, &first_rt).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let recovered = json_body(response).await;
+    let recovered_rt = recovered["refreshToken"].as_str().unwrap().to_owned();
+    assert!(recovered["accessToken"].is_string());
+    assert_ne!(recovered_rt, first_rt);
+    assert_ne!(recovered_rt, lost_rt);
+    assert_eq!(count_events(&pool, &login_id, "refresh_recovered").await, 1);
+
+    // 같은 브라우저가 first_rt로 동시에 보낸 다른 요청: grace → AT만
+    let response = refresh(&app, &first_rt).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(json_body(response).await["refreshToken"].is_null());
+
+    // 복구로 받은 RT는 평소처럼 회전된다.
+    age_session(&pool, &login_id).await;
+    let next_rt = refreshed_rt(&app, &recovered_rt).await;
+
+    // 못 받았다던 RT가 나타났다 = 그 RT를 받은 쪽이 따로 있었다 → 세션 폐기
+    assert_eq!(refresh(&app, &lost_rt).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(refresh(&app, &next_rt).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(count_events(&pool, &login_id, "refresh_reuse_detected").await, 1);
+}
+
+#[tokio::test]
+async fn second_recovery_in_a_row_is_treated_as_reuse() {
+    let Some((app, pool)) = connected_test_app().await else {
+        return;
+    };
+    let login_id = insert_admin(&pool, "editor", false).await;
+    let response = login(&app, &login_id, PASSWORD).await;
+    let first_rt = json_body(response).await["refreshToken"].as_str().unwrap().to_owned();
+
+    refreshed_rt(&app, &first_rt).await;
+    age_session(&pool, &login_id).await;
+    let recovered_rt = refreshed_rt(&app, &first_rt).await;
+
+    // 복구 회전 뒤 새 RT를 한 번도 안 쓴 채 first_rt가 또 오면, 복구된 RT를 받은 쪽과
+    // first_rt를 가진 쪽이 따로 있는 것 → 재사용으로 본다(abandoned 기록을 덮어쓰지 않는다).
+    age_session(&pool, &login_id).await;
+    assert_eq!(refresh(&app, &first_rt).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(refresh(&app, &recovered_rt).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(count_events(&pool, &login_id, "refresh_recovered").await, 1);
+    assert_eq!(count_events(&pool, &login_id, "refresh_reuse_detected").await, 1);
 }
 
 #[tokio::test]

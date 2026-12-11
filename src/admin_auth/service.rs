@@ -50,6 +50,7 @@ enum LoginEvent {
     LoginThrottled,
     Logout,
     RefreshReuseDetected,
+    RefreshRecovered,
     PasswordChanged,
 }
 
@@ -62,6 +63,7 @@ impl LoginEvent {
             Self::LoginThrottled => "login_throttled",
             Self::Logout => "logout",
             Self::RefreshReuseDetected => "refresh_reuse_detected",
+            Self::RefreshRecovered => "refresh_recovered",
             Self::PasswordChanged => "password_changed",
         }
     }
@@ -220,6 +222,12 @@ pub async fn refresh(
         // grace 안에 이미 한 번 회전했다면 또 회전하지 않는다. 연달아 회전하면 그 사이에
         // 출발한 요청이 두 단계 전 RT를 들고 와 prev와도 안 맞아 401을 받는다.
         if within_grace(session.rotated_at, now) {
+            // 새 RT가 브라우저에 도착했다는 표시. 이후 직전 RT는 응답 유실 복구 대상이 아니다.
+            sqlx::query("UPDATE admin_sessions SET last_used_at = $2 WHERE id = $1")
+                .bind(session.id)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
             tx.commit().await?;
             return issue(
                 settings,
@@ -259,8 +267,13 @@ pub async fn refresh(
         );
     }
 
-    // 2) 직전 RT: grace 안이면 동시 요청 → AT만 재발급(RT는 먼저 성공한 응답의 것을 쓴다).
-    //    grace 밖이면 이미 회전된 RT의 재사용 → 탈취로 보고 세션을 폐기한다.
+    // 2) 직전 RT
+    //    - grace 안: 동시 요청 → AT만 재발급(RT는 먼저 성공한 응답의 것을 쓴다).
+    //    - grace 밖이지만 회전으로 준 새 RT가 한 번도 안 쓰였다: 회전 응답이 브라우저에 닿지
+    //      못한 것(요청 취소 등) → 다시 회전한다. 못 받은 RT는 abandoned로 남겨, 나중에 나타나면
+    //      (그 RT를 받은 쪽이 따로 있었다 = 탈취) 세션을 폐기한다. 시간 제한을 두지 않는 건
+    //      응답 유실 뒤 사용자가 한참 쉬었다 돌아와도 끊기지 않게 하려는 것이다.
+    //    - 그 밖: 이미 회전된 RT의 재사용 → 탈취로 보고 세션을 폐기한다.
     let previous = sqlx::query_as::<_, AdminSessionRow>(
         "SELECT * FROM admin_sessions WHERE prev_token_hash = $1 FOR UPDATE",
     )
@@ -269,6 +282,18 @@ pub async fn refresh(
     .await?;
 
     let Some(session) = previous else {
+        // 3) 응답 유실 복구로 버려진 RT가 나타났다 → 그 RT를 받은 쪽이 따로 있었다는 뜻이라 탈취로 본다.
+        let abandoned = sqlx::query_as::<_, AdminSessionRow>(
+            "SELECT * FROM admin_sessions WHERE abandoned_token_hash = $1 FOR UPDATE",
+        )
+        .bind(&token_hash)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(session) = abandoned
+            && session.revoked_at.is_none()
+        {
+            revoke_for_reuse(tx, &session, now, meta).await?;
+        }
         return Err(AppError::Unauthorized);
     };
     if !session.is_usable(now) {
@@ -290,6 +315,56 @@ pub async fn refresh(
         );
     }
 
+    if is_lost_rotation(&session) {
+        let user = load_active_user(&mut *tx, session.admin_user_id).await?;
+        let role = parse_role(&user.role)?;
+        let new_token = generate_refresh_token();
+        let idle_expires_at = (now + settings.refresh_idle_ttl).min(session.absolute_expires_at);
+        // prev_token_hash는 그대로 둔다: 같은 브라우저가 옛 RT로 동시에 보낸 다른 요청은 grace로 받는다.
+        sqlx::query(
+            "UPDATE admin_sessions
+             SET abandoned_token_hash = token_hash, token_hash = $2, rotated_at = $3,
+                 last_used_at = $3, recovered_at = $3, idle_expires_at = $4
+             WHERE id = $1",
+        )
+        .bind(session.id)
+        .bind(hash_refresh_token(&new_token))
+        .bind(now)
+        .bind(idle_expires_at)
+        .execute(&mut *tx)
+        .await?;
+        record_event(
+            &mut *tx,
+            Some(user.id),
+            &user.login_id,
+            LoginEvent::RefreshRecovered,
+            meta,
+        )
+        .await?;
+        tx.commit().await?;
+        tracing::info!(session_id = %session.id, "admin refresh recovered from a lost rotation");
+
+        return issue(
+            settings,
+            now,
+            &user,
+            role,
+            session.id,
+            Some(new_token),
+            idle_expires_at,
+        );
+    }
+
+    revoke_for_reuse(tx, &session, now, meta).await?;
+    Err(AppError::Unauthorized)
+}
+
+async fn revoke_for_reuse(
+    mut tx: sqlx::Transaction<'_, Postgres>,
+    session: &AdminSessionRow,
+    now: DateTime<Utc>,
+    meta: &ClientMeta,
+) -> Result<(), AppError> {
     sqlx::query(
         "UPDATE admin_sessions
          SET revoked_at = $2, revoked_reason = 'refresh_token_reused'
@@ -313,8 +388,7 @@ pub async fn refresh(
     .await?;
     tx.commit().await?;
     tracing::warn!(session_id = %session.id, "admin refresh token reuse detected; session revoked");
-
-    Err(AppError::Unauthorized)
+    Ok(())
 }
 
 /// RT로 세션을 폐기한다. 이미 없거나 폐기된 RT여도 성공으로 본다(멱등).
@@ -623,6 +697,14 @@ async fn record_event(
     .await?;
 
     Ok(())
+}
+
+/// 회전으로 준 새 RT가 한 번도 쓰이지 않았고(회전할 때 last_used_at = rotated_at으로 맞추고,
+/// 새 RT가 쓰이면 last_used_at이 뒤로 간다), 직전 회전이 복구 회전이 아니다.
+fn is_lost_rotation(session: &AdminSessionRow) -> bool {
+    session.rotated_at.is_some_and(|rotated_at| {
+        session.last_used_at <= rotated_at && session.recovered_at != Some(rotated_at)
+    })
 }
 
 fn within_grace(rotated_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {

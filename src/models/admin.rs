@@ -21,6 +21,8 @@ pub struct AdminSessionRow {
     pub id: Uuid,
     pub admin_user_id: Uuid,
     pub rotated_at: Option<DateTime<Utc>>,
+    pub last_used_at: DateTime<Utc>,
+    pub recovered_at: Option<DateTime<Utc>>,
     pub idle_expires_at: DateTime<Utc>,
     pub absolute_expires_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,

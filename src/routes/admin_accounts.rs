@@ -132,6 +132,52 @@ pub(crate) async fn unlock_account(
     Ok(Json(admin_auth::unlock_account(&state, id).await?))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/accounts/{id}/disable",
+    tag = "admin-accounts",
+    security(("admin_bearer" = [])),
+    params(("id" = Uuid, Path)),
+    responses(
+        (status = 200, description = "Disabled (BO \"delete\"). Sessions revoked; login refused. Idempotent", body = AdminAccountResponse),
+        (status = 400, description = "Own account", body = crate::error::ErrorEnvelope),
+        (status = 401, body = crate::error::ErrorEnvelope),
+        (status = 403, description = "Owner only", body = crate::error::ErrorEnvelope),
+        (status = 404, body = crate::error::ErrorEnvelope),
+        (status = 409, description = "Would leave no active owner", body = crate::error::ErrorEnvelope)
+    )
+)]
+pub(crate) async fn disable_account(
+    OwnerAuth(owner): OwnerAuth,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<AdminAccountResponse>> {
+    Ok(Json(
+        admin_auth::disable_account(&state, owner.admin_id, id).await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/accounts/{id}/enable",
+    tag = "admin-accounts",
+    security(("admin_bearer" = [])),
+    params(("id" = Uuid, Path)),
+    responses(
+        (status = 200, description = "Active again (password kept, lock cleared). Idempotent", body = AdminAccountResponse),
+        (status = 401, body = crate::error::ErrorEnvelope),
+        (status = 403, description = "Owner only", body = crate::error::ErrorEnvelope),
+        (status = 404, body = crate::error::ErrorEnvelope)
+    )
+)]
+pub(crate) async fn enable_account(
+    OwnerAuth(_owner): OwnerAuth,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<AdminAccountResponse>> {
+    Ok(Json(admin_auth::enable_account(&state, id).await?))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -144,4 +190,6 @@ pub fn router() -> Router<AppState> {
             post(reset_password),
         )
         .route("/api/v1/admin/accounts/{id}/unlock", post(unlock_account))
+        .route("/api/v1/admin/accounts/{id}/disable", post(disable_account))
+        .route("/api/v1/admin/accounts/{id}/enable", post(enable_account))
 }

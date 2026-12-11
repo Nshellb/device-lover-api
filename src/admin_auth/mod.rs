@@ -15,7 +15,8 @@ mod token;
 use serde::{Deserialize, Serialize};
 
 pub use accounts::{
-    create_account, get_account, list_accounts, reset_password, unlock_account, update_account,
+    create_account, disable_account, enable_account, get_account, list_accounts, reset_password,
+    unlock_account, update_account,
 };
 pub use bootstrap::bootstrap_admin;
 pub use extract::{AdminAuth, AdminSession, ClientMeta, OwnerAuth};

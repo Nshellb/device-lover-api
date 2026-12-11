@@ -465,6 +465,18 @@ async fn concurrent_mutual_demotion_keeps_one_active_owner() {
     let Some((_app, pool)) = connected_test_app().await else {
         return;
     };
+    // 이전 실행이 실패로 끝나 남긴 일회용 DB 정리(이 테스트만 만든다)
+    let leftovers: Vec<String> = sqlx::query_scalar(
+        "SELECT datname FROM pg_database WHERE datname LIKE 'dl\\_owner\\_guard\\_%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    for name in leftovers {
+        let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+            .execute(&pool)
+            .await;
+    }
     let database_url = std::env::var("DATABASE_URL").unwrap();
     let scratch = format!("dl_owner_guard_{}", Uuid::new_v4().simple());
     sqlx::query(&format!("CREATE DATABASE {scratch}"))
@@ -490,7 +502,8 @@ async fn concurrent_mutual_demotion_keeps_one_active_owner() {
     let second_id = account_id(&scratch_pool, &second).await;
 
     // 오너 둘이 서로를 동시에 강등해도 한쪽만 성공하고 활성 오너는 1명 남는다.
-    // 진 쪽은 인증 시점에 이미 editor면 403, 트랜잭션 안에서 막히면 409.
+    // 진 쪽은 인증 시점에 이미 세션이 폐기됐으면 401(강등은 세션 폐기), editor로만 보이면 403,
+    // 트랜잭션 안에서 막히면 409.
     let demote = |token: String, target: Uuid| {
         let app = app.clone();
         async move {
@@ -513,7 +526,53 @@ async fn concurrent_mutual_demotion_keeps_one_active_owner() {
     statuses.sort();
     assert_eq!(statuses[0], StatusCode::OK, "{statuses:?}");
     assert!(
-        [StatusCode::FORBIDDEN, StatusCode::CONFLICT].contains(&statuses[1]),
+        [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::CONFLICT
+        ]
+        .contains(&statuses[1]),
+        "{statuses:?}"
+    );
+    let owners: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM admin_users WHERE role = 'owner' AND status = 'active'",
+    )
+    .fetch_one(&scratch_pool)
+    .await
+    .unwrap();
+    assert_eq!(owners, 1);
+
+    // 비활성화도 같다: 진 쪽을 다시 owner로 올리고(강등으로 세션이 폐기돼 새로 로그인) 서로 동시에 비활성화
+    sqlx::query("UPDATE admin_users SET role = 'owner'")
+        .execute(&scratch_pool)
+        .await
+        .unwrap();
+    let first_token = access_token(&app, &first).await;
+    let second_token = access_token(&app, &second).await;
+    let disable = |token: String, target: Uuid| {
+        let app = app.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                &format!("/api/v1/admin/accounts/{target}/disable"),
+                Some(&token),
+                None,
+            )
+            .await
+            .status()
+        }
+    };
+    let (a, b) = tokio::join!(
+        disable(first_token, second_id),
+        disable(second_token, first_id)
+    );
+    let mut statuses = [a, b];
+    statuses.sort();
+    assert_eq!(statuses[0], StatusCode::OK, "{statuses:?}");
+    // 진 쪽은 인증 시점에 이미 비활성이면 401, 트랜잭션 안에서 막히면 409
+    assert!(
+        [StatusCode::UNAUTHORIZED, StatusCode::CONFLICT].contains(&statuses[1]),
         "{statuses:?}"
     );
     let owners: i64 = sqlx::query_scalar(
@@ -528,4 +587,103 @@ async fn concurrent_mutual_demotion_keeps_one_active_owner() {
     let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS {scratch} WITH (FORCE)"))
         .execute(&pool)
         .await;
+}
+
+#[tokio::test]
+async fn disable_blocks_target_immediately_and_enable_restores_login() {
+    let Some((app, pool)) = connected_test_app().await else {
+        return;
+    };
+    let owner_login_id = insert_admin(&pool, "owner").await;
+    let owner = access_token(&app, &owner_login_id).await;
+    let target_login_id = insert_admin(&pool, "editor").await;
+    let target_id = account_id(&pool, &target_login_id).await;
+    let tokens = json_body(login(&app, &target_login_id, PASSWORD).await).await;
+    let target_at = tokens["accessToken"].as_str().unwrap().to_owned();
+    let target_rt = tokens["refreshToken"].as_str().unwrap().to_owned();
+    let brands = |token: String| {
+        let app = app.clone();
+        async move {
+            send(&app, Method::GET, "/api/v1/brands", Some(&token), None)
+                .await
+                .status()
+        }
+    };
+    assert_eq!(brands(target_at.clone()).await, StatusCode::OK);
+
+    let disable_uri = format!("/api/v1/admin/accounts/{target_id}/disable");
+    let response = send(&app, Method::POST, &disable_uri, Some(&owner), None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let account = json_body(response).await;
+    assert_eq!(account["status"], "disabled");
+    assert_eq!(account["disabledByLoginId"], owner_login_id.as_str());
+    assert!(account["disabledAt"].is_string());
+
+    // 아직 만료 전인 AT도 바로 막히고, 갱신·로그인도 안 된다
+    assert_eq!(brands(target_at).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        refresh_status(&app, &target_rt).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        login(&app, &target_login_id, PASSWORD).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // 재시도 안전
+    let response = send(&app, Method::POST, &disable_uri, Some(&owner), None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["status"], "disabled");
+
+    let enable_uri = format!("/api/v1/admin/accounts/{target_id}/enable");
+    let response = send(&app, Method::POST, &enable_uri, Some(&owner), None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let account = json_body(response).await;
+    assert_eq!(account["status"], "active");
+    assert!(account["disabledAt"].is_null());
+    assert!(account["disabledByLoginId"].is_null());
+    // 비활성 전 세션은 되살아나지 않고, 기존 비밀번호로 다시 로그인한다
+    assert_eq!(
+        refresh_status(&app, &target_rt).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        login(&app, &target_login_id, PASSWORD).await.status(),
+        StatusCode::OK
+    );
+    let response = send(&app, Method::POST, &enable_uri, Some(&owner), None).await;
+    assert_eq!(json_body(response).await["status"], "active");
+}
+
+#[tokio::test]
+async fn cannot_disable_own_account_and_missing_accounts_are_404() {
+    let Some((app, pool)) = connected_test_app().await else {
+        return;
+    };
+    let owner_login_id = insert_admin(&pool, "owner").await;
+    let owner_id = account_id(&pool, &owner_login_id).await;
+    let owner = access_token(&app, &owner_login_id).await;
+
+    let response = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/accounts/{owner_id}/disable"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let missing = Uuid::new_v4();
+    for action in ["disable", "enable"] {
+        let response = send(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/accounts/{missing}/{action}"),
+            Some(&owner),
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{action}");
+    }
 }

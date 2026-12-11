@@ -12,6 +12,8 @@
         crate::routes::admin_accounts::update_account,
         crate::routes::admin_accounts::reset_password,
         crate::routes::admin_accounts::unlock_account,
+        crate::routes::admin_accounts::disable_account,
+        crate::routes::admin_accounts::enable_account,
         crate::routes::cameras::list_cameras,
         crate::routes::cameras::compare_cameras,
         crate::routes::cameras::list_admin_cameras,

@@ -220,6 +220,8 @@ fn account_endpoints() -> Vec<(Method, String)> {
             format!("/api/v1/admin/accounts/{id}/reset-password"),
         ),
         (Method::POST, format!("/api/v1/admin/accounts/{id}/unlock")),
+        (Method::POST, format!("/api/v1/admin/accounts/{id}/disable")),
+        (Method::POST, format!("/api/v1/admin/accounts/{id}/enable")),
     ]
 }
 

@@ -36,6 +36,9 @@ pub struct AdminAccountResponse {
     pub last_login_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub created_by_login_id: Option<String>,
+    /// 비활성 계정일 때만 값이 있다.
+    pub disabled_at: Option<DateTime<Utc>>,
+    pub disabled_by_login_id: Option<String>,
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]

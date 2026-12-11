@@ -32,13 +32,17 @@ struct AdminAccountRow {
     last_login_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     created_by_login_id: Option<String>,
+    disabled_at: Option<DateTime<Utc>>,
+    disabled_by_login_id: Option<String>,
 }
 
 const ACCOUNT_SELECT: &str = "
     SELECT a.id, a.login_id, a.name, a.email, a.role, a.status, a.must_change_password,
-           a.locked_until, a.last_login_at, a.created_at, c.login_id AS created_by_login_id
+           a.locked_until, a.last_login_at, a.created_at, c.login_id AS created_by_login_id,
+           a.disabled_at, d.login_id AS disabled_by_login_id
     FROM admin_users a
-    LEFT JOIN admin_users c ON c.id = a.created_by";
+    LEFT JOIN admin_users c ON c.id = a.created_by
+    LEFT JOIN admin_users d ON d.id = a.disabled_by";
 
 impl AdminAccountRow {
     fn into_response(self, now: DateTime<Utc>) -> Result<AdminAccountResponse, AppError> {
@@ -55,6 +59,8 @@ impl AdminAccountRow {
             last_login_at: self.last_login_at,
             created_at: self.created_at,
             created_by_login_id: self.created_by_login_id,
+            disabled_at: self.disabled_at,
+            disabled_by_login_id: self.disabled_by_login_id,
         })
     }
 }
@@ -137,6 +143,9 @@ pub async fn update_account(
         .transpose()?;
 
     let mut tx = state.db.begin().await?;
+    if request.role.is_some() {
+        lock_owner_guard(&mut tx).await?;
+    }
     let current_role: String =
         sqlx::query_scalar("SELECT role FROM admin_users WHERE id = $1 FOR UPDATE")
             .bind(target_id)
@@ -236,19 +245,96 @@ pub async fn unlock_account(
     get_account(state, target_id).await
 }
 
-/// `excluded_id`를 빼고도 활성 owner가 남는지 확인한다. 동시에 두 owner를 강등·비활성화하는
-/// 요청이 엇갈려 0명이 되지 않도록 활성 owner 행을 잠근 뒤 센다.
-pub(crate) async fn ensure_another_active_owner(
+/// 계정 비활성화(BO의 "삭제"). 행은 남겨 생성자·접속 기록을 보존하고, 세션은 모두 폐기해
+/// 다음 요청부터 막힌다(AdminSession이 매 요청 계정 상태를 확인). 로그인·갱신도 거절된다.
+/// - 본인 계정은 비활성화할 수 없다.
+/// - 활성 owner가 한 명도 남지 않게 되는 비활성화는 막는다.
+/// - 이미 비활성이면 그대로 돌려준다(재시도 안전).
+pub async fn disable_account(
+    state: &AppState,
+    actor_id: Uuid,
+    target_id: Uuid,
+) -> Result<AdminAccountResponse, AppError> {
+    if target_id == actor_id {
+        return Err(AppError::Validation(
+            "cannot disable your own account".into(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+    lock_owner_guard(&mut tx).await?;
+    let (role, status): (String, String) =
+        sqlx::query_as("SELECT role, status FROM admin_users WHERE id = $1 FOR UPDATE")
+            .bind(target_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+
+    if status == "active" {
+        if role == AdminRole::Owner.as_str() {
+            ensure_another_active_owner(&mut tx, target_id).await?;
+        }
+        sqlx::query(
+            "UPDATE admin_users
+             SET status = 'disabled', disabled_at = now(), disabled_by = $2, updated_at = now()
+             WHERE id = $1",
+        )
+        .bind(target_id)
+        .bind(actor_id)
+        .execute(&mut *tx)
+        .await?;
+        revoke_all_sessions(&mut tx, target_id, "disabled").await?;
+    }
+    tx.commit().await?;
+
+    get_account(state, target_id).await
+}
+
+/// 비활성 계정을 다시 활성화한다. 비밀번호는 그대로이고 잠금은 푼다. 오래 쉬던 계정이면
+/// 비밀번호 초기화를 함께 쓰면 된다. 이미 활성이면 그대로 돌려준다.
+pub async fn enable_account(
+    state: &AppState,
+    target_id: Uuid,
+) -> Result<AdminAccountResponse, AppError> {
+    sqlx::query(
+        "UPDATE admin_users
+         SET status = 'active', disabled_at = NULL, disabled_by = NULL,
+             failed_login_count = 0, locked_until = NULL, updated_at = now()
+         WHERE id = $1 AND status = 'disabled'",
+    )
+    .bind(target_id)
+    .execute(&state.db)
+    .await?;
+    // 0행이면 없는 계정(404)이거나 이미 활성(현재 상태)이다. 어느 쪽이든 get_account가 맞게 답한다.
+    get_account(state, target_id).await
+}
+
+/// 오너 수에 영향을 주는 변경(권한 변경·비활성화)을 한 번에 하나씩 처리하게 하는 트랜잭션 잠금.
+/// 행 잠금으로 하면 "대상 행 → 오너 행들" 순서가 요청마다 달라 서로를 동시에 강등·비활성화할 때
+/// 교착(deadlock)이 난다. 트랜잭션 첫 문장에서 잡고 커밋·롤백 때 풀린다.
+async fn lock_owner_guard(tx: &mut Transaction<'_, Postgres>) -> Result<(), AppError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('admin_users.owner_guard'))")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// `excluded_id`를 빼고도 활성 owner가 남는지 확인한다. 호출 전에 `lock_owner_guard`를 잡아야
+/// 동시 요청이 엇갈려 0명이 되지 않는다(잠금 뒤 문장은 앞선 커밋을 본다).
+async fn ensure_another_active_owner(
     tx: &mut Transaction<'_, Postgres>,
     excluded_id: Uuid,
 ) -> Result<(), AppError> {
-    let owners: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM admin_users WHERE role = 'owner' AND status = 'active' FOR UPDATE",
+    let another: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM admin_users WHERE role = 'owner' AND status = 'active' AND id <> $1
+         )",
     )
-    .fetch_all(&mut **tx)
+    .bind(excluded_id)
+    .fetch_one(&mut **tx)
     .await?;
 
-    if !owners.iter().any(|id| *id != excluded_id) {
+    if !another {
         return Err(AppError::Conflict(
             "at least one active owner must remain".into(),
         ));
@@ -256,7 +342,7 @@ pub(crate) async fn ensure_another_active_owner(
     Ok(())
 }
 
-pub(crate) async fn revoke_all_sessions(
+async fn revoke_all_sessions(
     tx: &mut Transaction<'_, Postgres>,
     user_id: Uuid,
     reason: &str,

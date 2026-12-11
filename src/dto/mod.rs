@@ -10,7 +10,7 @@ mod wireless_technology;
 
 pub use admin_account::{
     AdminAccountResponse, AdminAccountStatus, CreateAdminAccountRequest,
-    CreatedAdminAccountResponse,
+    CreatedAdminAccountResponse, ResetAdminPasswordResponse, UpdateAdminAccountRequest,
 };
 pub use admin_auth::{
     AdminChangePasswordRequest, AdminLoginRequest, AdminMeResponse, AdminRefreshRequest,

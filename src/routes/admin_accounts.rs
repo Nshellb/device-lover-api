@@ -1,13 +1,17 @@
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 
 use crate::admin_auth::{self, OwnerAuth};
-use crate::dto::{AdminAccountResponse, CreateAdminAccountRequest, CreatedAdminAccountResponse};
+use crate::dto::{
+    AdminAccountResponse, CreateAdminAccountRequest, CreatedAdminAccountResponse,
+    ResetAdminPasswordResponse, UpdateAdminAccountRequest,
+};
 use crate::error::ApiResult;
 use crate::extract::AppJson;
 use crate::state::AppState;
+use uuid::Uuid;
 
 #[utoipa::path(
     get,
@@ -57,9 +61,87 @@ pub(crate) async fn create_account(
     ))
 }
 
-pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/api/v1/admin/accounts",
-        get(list_accounts).post(create_account),
+#[utoipa::path(
+    patch,
+    path = "/api/v1/admin/accounts/{id}",
+    tag = "admin-accounts",
+    security(("admin_bearer" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = UpdateAdminAccountRequest,
+    responses(
+        (status = 200, description = "Updated. A role change revokes the account's sessions", body = AdminAccountResponse),
+        (status = 400, description = "Invalid input or own role change", body = crate::error::ErrorEnvelope),
+        (status = 401, body = crate::error::ErrorEnvelope),
+        (status = 403, description = "Owner only", body = crate::error::ErrorEnvelope),
+        (status = 404, body = crate::error::ErrorEnvelope),
+        (status = 409, description = "Would leave no active owner", body = crate::error::ErrorEnvelope)
     )
+)]
+pub(crate) async fn update_account(
+    OwnerAuth(owner): OwnerAuth,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    AppJson(request): AppJson<UpdateAdminAccountRequest>,
+) -> ApiResult<Json<AdminAccountResponse>> {
+    Ok(Json(
+        admin_auth::update_account(&state, owner.admin_id, id, &request).await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/accounts/{id}/reset-password",
+    tag = "admin-accounts",
+    security(("admin_bearer" = [])),
+    params(("id" = Uuid, Path)),
+    responses(
+        (status = 200, description = "New one-time temporary password; lock cleared, sessions revoked", body = ResetAdminPasswordResponse),
+        (status = 400, description = "Own account (use /me/password)", body = crate::error::ErrorEnvelope),
+        (status = 401, body = crate::error::ErrorEnvelope),
+        (status = 403, description = "Owner only", body = crate::error::ErrorEnvelope),
+        (status = 404, body = crate::error::ErrorEnvelope)
+    )
+)]
+pub(crate) async fn reset_password(
+    OwnerAuth(owner): OwnerAuth,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<ResetAdminPasswordResponse>> {
+    let temporary_password = admin_auth::reset_password(&state, owner.admin_id, id).await?;
+    Ok(Json(ResetAdminPasswordResponse { temporary_password }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/accounts/{id}/unlock",
+    tag = "admin-accounts",
+    security(("admin_bearer" = [])),
+    params(("id" = Uuid, Path)),
+    responses(
+        (status = 200, description = "Login lock cleared", body = AdminAccountResponse),
+        (status = 401, body = crate::error::ErrorEnvelope),
+        (status = 403, description = "Owner only", body = crate::error::ErrorEnvelope),
+        (status = 404, body = crate::error::ErrorEnvelope)
+    )
+)]
+pub(crate) async fn unlock_account(
+    OwnerAuth(_owner): OwnerAuth,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<AdminAccountResponse>> {
+    Ok(Json(admin_auth::unlock_account(&state, id).await?))
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/admin/accounts",
+            get(list_accounts).post(create_account),
+        )
+        .route("/api/v1/admin/accounts/{id}", patch(update_account))
+        .route(
+            "/api/v1/admin/accounts/{id}/reset-password",
+            post(reset_password),
+        )
+        .route("/api/v1/admin/accounts/{id}/unlock", post(unlock_account))
 }

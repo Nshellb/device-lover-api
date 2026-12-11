@@ -55,3 +55,21 @@ pub struct CreatedAdminAccountResponse {
     /// 저장하지 않으므로 이 응답에서만 볼 수 있다. 첫 로그인 때 변경이 강제된다.
     pub temporary_password: String,
 }
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAdminAccountRequest {
+    /// 생략하면 그대로
+    pub name: Option<String>,
+    /// 생략하면 그대로, 빈 문자열이면 지운다
+    pub email: Option<String>,
+    /// 바뀌면 대상 계정의 세션이 모두 폐기된다. 본인 권한은 바꿀 수 없다.
+    pub role: Option<AdminRole>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetAdminPasswordResponse {
+    /// 저장하지 않으므로 이 응답에서만 볼 수 있다.
+    pub temporary_password: String,
+}

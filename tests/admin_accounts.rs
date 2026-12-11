@@ -111,6 +111,41 @@ async fn access_token(app: &Router, login_id: &str) -> String {
     tokens["accessToken"].as_str().unwrap().to_owned()
 }
 
+async fn refresh_token(app: &Router, login_id: &str) -> String {
+    let tokens = json_body(login(app, login_id, PASSWORD).await).await;
+    tokens["refreshToken"].as_str().unwrap().to_owned()
+}
+
+async fn refresh_status(app: &Router, refresh_token: &str) -> StatusCode {
+    send(
+        app,
+        Method::POST,
+        "/api/v1/admin/auth/refresh",
+        None,
+        Some(json!({ "refreshToken": refresh_token })),
+    )
+    .await
+    .status()
+}
+
+async fn account_id(pool: &PgPool, login_id: &str) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM admin_users WHERE login_id = $1")
+        .bind(login_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+fn app_for(database_url: &str, pool: PgPool) -> Router {
+    let settings = Settings {
+        host: [0, 0, 0, 0].into(),
+        port: 0,
+        database_url: database_url.to_owned(),
+        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
+    };
+    build_app(AppState::new(settings, pool), Duration::from_secs(5))
+}
+
 #[tokio::test]
 async fn owner_creates_account_with_one_time_temporary_password() {
     let Some((app, pool)) = connected_test_app().await else {
@@ -233,4 +268,262 @@ async fn editor_cannot_manage_accounts() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn update_changes_fields_and_role_change_revokes_target_sessions() {
+    let Some((app, pool)) = connected_test_app().await else {
+        return;
+    };
+    let owner = access_token(&app, &insert_admin(&pool, "owner").await).await;
+    let target_login_id = insert_admin(&pool, "editor").await;
+    let target_id = account_id(&pool, &target_login_id).await;
+    let target_rt = refresh_token(&app, &target_login_id).await;
+    let uri = format!("/api/v1/admin/accounts/{target_id}");
+
+    // 이름·이메일만 바꾸면 세션은 유지
+    let response = send(
+        &app,
+        Method::PATCH,
+        &uri,
+        Some(&owner),
+        Some(json!({ "name": " 바뀐 이름 ", "email": "x@example.com" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let account = json_body(response).await;
+    assert_eq!(account["name"], "바뀐 이름");
+    assert_eq!(account["email"], "x@example.com");
+    assert_eq!(account["role"], "editor");
+    assert_eq!(refresh_status(&app, &target_rt).await, StatusCode::OK);
+
+    // 빈 이메일은 지운다
+    let response = send(
+        &app,
+        Method::PATCH,
+        &uri,
+        Some(&owner),
+        Some(json!({ "email": "" })),
+    )
+    .await;
+    assert!(json_body(response).await["email"].is_null());
+
+    // 권한 변경 → 대상 세션 폐기
+    let target_rt = refresh_token(&app, &target_login_id).await;
+    let response = send(
+        &app,
+        Method::PATCH,
+        &uri,
+        Some(&owner),
+        Some(json!({ "role": "owner" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["role"], "owner");
+    assert_eq!(
+        refresh_status(&app, &target_rt).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // 없는 계정은 404
+    let missing = format!("/api/v1/admin/accounts/{}", Uuid::new_v4());
+    let response = send(
+        &app,
+        Method::PATCH,
+        &missing,
+        Some(&owner),
+        Some(json!({ "name": "x" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn owner_cannot_change_own_role_or_reset_own_password() {
+    let Some((app, pool)) = connected_test_app().await else {
+        return;
+    };
+    let owner_login_id = insert_admin(&pool, "owner").await;
+    let owner_id = account_id(&pool, &owner_login_id).await;
+    let owner = access_token(&app, &owner_login_id).await;
+
+    let response = send(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/accounts/{owner_id}"),
+        Some(&owner),
+        Some(json!({ "role": "editor" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // 같은 권한을 다시 보내는 건 변경이 아니므로 허용(이름 수정 폼이 role을 같이 보내도 됨)
+    let response = send(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/accounts/{owner_id}"),
+        Some(&owner),
+        Some(json!({ "role": "owner", "name": "본인" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/accounts/{owner_id}/reset-password"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn reset_password_issues_temporary_password_clears_lock_and_revokes_sessions() {
+    let Some((app, pool)) = connected_test_app().await else {
+        return;
+    };
+    let owner = access_token(&app, &insert_admin(&pool, "owner").await).await;
+    let target_login_id = insert_admin(&pool, "editor").await;
+    let target_id = account_id(&pool, &target_login_id).await;
+    let target_rt = refresh_token(&app, &target_login_id).await;
+    sqlx::query(
+        "UPDATE admin_users SET locked_until = now() + interval '10 minutes' WHERE id = $1",
+    )
+    .bind(target_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let response = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/accounts/{target_id}/reset-password"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let temporary_password = json_body(response).await["temporaryPassword"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    assert_eq!(
+        refresh_status(&app, &target_rt).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        login(&app, &target_login_id, PASSWORD).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = login(&app, &target_login_id, &temporary_password).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "lock cleared, temp password works"
+    );
+    assert_eq!(json_body(response).await["mustChangePassword"], true);
+}
+
+#[tokio::test]
+async fn unlock_clears_login_lock() {
+    let Some((app, pool)) = connected_test_app().await else {
+        return;
+    };
+    let owner = access_token(&app, &insert_admin(&pool, "owner").await).await;
+    let target_login_id = insert_admin(&pool, "editor").await;
+    let target_id = account_id(&pool, &target_login_id).await;
+    for _ in 0..5 {
+        login(&app, &target_login_id, "wrong12345").await;
+    }
+    assert_eq!(
+        login(&app, &target_login_id, PASSWORD).await.status(),
+        StatusCode::LOCKED
+    );
+
+    let response = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/accounts/{target_id}/unlock"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(json_body(response).await["lockedUntil"].is_null());
+    assert_eq!(
+        login(&app, &target_login_id, PASSWORD).await.status(),
+        StatusCode::OK
+    );
+}
+
+/// 마지막 활성 owner 보호는 다른 owner가 없는 DB가 필요해 일회용 DB를 만든다.
+#[tokio::test]
+async fn last_active_owner_cannot_be_demoted() {
+    let Some((_app, pool)) = connected_test_app().await else {
+        return;
+    };
+    let database_url = std::env::var("DATABASE_URL").unwrap();
+    let scratch = format!("dl_owner_guard_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {scratch}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let scratch_url = match database_url.rsplit_once('/') {
+        Some((base, _)) => format!("{base}/{scratch}"),
+        None => panic!("DATABASE_URL has no database name"),
+    };
+    let scratch_pool = PgPoolOptions::new().connect(&scratch_url).await.unwrap();
+    sqlx::migrate!("./migrations")
+        .run(&scratch_pool)
+        .await
+        .unwrap();
+    let app = app_for(&scratch_url, scratch_pool.clone());
+
+    let first = insert_admin(&scratch_pool, "owner").await;
+    let second = insert_admin(&scratch_pool, "owner").await;
+    let first_token = access_token(&app, &first).await;
+    let second_id = account_id(&scratch_pool, &second).await;
+    let first_id = account_id(&scratch_pool, &first).await;
+
+    // owner 2명 → 한 명 강등은 가능
+    let response = send(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/accounts/{second_id}"),
+        Some(&first_token),
+        Some(json!({ "role": "editor" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // 남은 owner(first)는 본인이라 못 바꾸고, 다른 owner가 강등하려 해도 막혀야 한다.
+    // second를 다시 owner로 올려 first를 강등하게 한 뒤, first가 second를 강등하는 상황을 만든다.
+    sqlx::query("UPDATE admin_users SET role = 'owner' WHERE id = $1")
+        .bind(second_id)
+        .execute(&scratch_pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE admin_users SET status = 'disabled' WHERE id = $1")
+        .bind(first_id)
+        .execute(&scratch_pool)
+        .await
+        .unwrap();
+    // first는 비활성이지만 AT는 아직 유효(stateless) — 활성 owner는 second 하나뿐이다.
+    let response = send(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/accounts/{second_id}"),
+        Some(&first_token),
+        Some(json!({ "role": "editor" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    scratch_pool.close().await;
+    let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS {scratch} WITH (FORCE)"))
+        .execute(&pool)
+        .await;
 }

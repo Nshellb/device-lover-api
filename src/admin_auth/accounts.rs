@@ -1,11 +1,14 @@
-//! 관리자 계정 관리(owner 전용). 4단계: 목록·생성.
+//! 관리자 계정 관리(owner 전용). 목록·생성·수정·비밀번호 초기화·잠금 해제.
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use chrono::{DateTime, Utc};
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{AdminRole, normalize_login_id, validate_login_id, validate_password};
 use crate::auth::hash_password;
-use crate::dto::{AdminAccountResponse, AdminAccountStatus, CreateAdminAccountRequest};
+use crate::dto::{
+    AdminAccountResponse, AdminAccountStatus, CreateAdminAccountRequest, UpdateAdminAccountRequest,
+};
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -114,6 +117,159 @@ pub async fn create_account(
     })?;
 
     Ok((get_account(state, id).await?, temporary_password))
+}
+
+/// 이름·이메일·권한 수정. 권한이 바뀌면 대상 계정의 세션을 모두 폐기한다(새 권한으로 다시 로그인).
+/// - 본인 권한은 바꿀 수 없다(실수로 owner를 잃는 것 방지).
+/// - 활성 owner가 한 명도 남지 않게 되는 강등은 막는다.
+pub async fn update_account(
+    state: &AppState,
+    actor_id: Uuid,
+    target_id: Uuid,
+    request: &UpdateAdminAccountRequest,
+) -> Result<AdminAccountResponse, AppError> {
+    let name = request.name.as_deref().map(validate_name).transpose()?;
+    // email: 생략하면 그대로, 빈 문자열이면 지운다.
+    let email = request
+        .email
+        .as_deref()
+        .map(|email| validate_email(Some(email)))
+        .transpose()?;
+
+    let mut tx = state.db.begin().await?;
+    let current_role: String =
+        sqlx::query_scalar("SELECT role FROM admin_users WHERE id = $1 FOR UPDATE")
+            .bind(target_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    let current_role = AdminRole::parse(&current_role).ok_or(AppError::Internal)?;
+    let role_changed = request.role.is_some_and(|role| role != current_role);
+
+    if role_changed {
+        if target_id == actor_id {
+            return Err(AppError::Validation("cannot change your own role".into()));
+        }
+        if current_role == AdminRole::Owner {
+            ensure_another_active_owner(&mut tx, target_id).await?;
+        }
+    }
+
+    sqlx::query(
+        "UPDATE admin_users
+         SET name = COALESCE($2, name),
+             email = CASE WHEN $3 THEN $4 ELSE email END,
+             role = COALESCE($5, role),
+             updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(target_id)
+    .bind(name)
+    .bind(email.is_some())
+    .bind(email.flatten())
+    .bind(request.role.map(AdminRole::as_str))
+    .execute(&mut *tx)
+    .await?;
+
+    if role_changed {
+        revoke_all_sessions(&mut tx, target_id, "role_changed").await?;
+    }
+    tx.commit().await?;
+
+    get_account(state, target_id).await
+}
+
+/// 새 임시 비밀번호를 발급하고 잠금도 푼다. 대상의 세션은 모두 폐기되고, 다음 로그인 때
+/// 비밀번호 변경이 강제된다. 본인 비밀번호는 /me/password로 바꾼다.
+pub async fn reset_password(
+    state: &AppState,
+    actor_id: Uuid,
+    target_id: Uuid,
+) -> Result<String, AppError> {
+    if target_id == actor_id {
+        return Err(AppError::Validation(
+            "use /api/v1/admin/me/password to change your own password".into(),
+        ));
+    }
+
+    let temporary_password = generate_temporary_password();
+    let password_hash = hash_password(&temporary_password)?;
+    let mut tx = state.db.begin().await?;
+
+    let updated = sqlx::query(
+        "UPDATE admin_users
+         SET password_hash = $2, must_change_password = true, password_changed_at = now(),
+             failed_login_count = 0, locked_until = NULL, updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(target_id)
+    .bind(password_hash)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AppError::NotFound);
+    }
+
+    revoke_all_sessions(&mut tx, target_id, "password_reset").await?;
+    tx.commit().await?;
+
+    Ok(temporary_password)
+}
+
+/// 로그인 실패 잠금을 푼다. 비밀번호와 세션은 그대로 둔다.
+pub async fn unlock_account(
+    state: &AppState,
+    target_id: Uuid,
+) -> Result<AdminAccountResponse, AppError> {
+    let updated = sqlx::query(
+        "UPDATE admin_users SET failed_login_count = 0, locked_until = NULL WHERE id = $1",
+    )
+    .bind(target_id)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AppError::NotFound);
+    }
+
+    get_account(state, target_id).await
+}
+
+/// `excluded_id`를 빼고도 활성 owner가 남는지 확인한다. 동시에 두 owner를 강등·비활성화하는
+/// 요청이 엇갈려 0명이 되지 않도록 활성 owner 행을 잠근 뒤 센다.
+pub(crate) async fn ensure_another_active_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    excluded_id: Uuid,
+) -> Result<(), AppError> {
+    let owners: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM admin_users WHERE role = 'owner' AND status = 'active' FOR UPDATE",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+
+    if !owners.iter().any(|id| *id != excluded_id) {
+        return Err(AppError::Conflict(
+            "at least one active owner must remain".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn revoke_all_sessions(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    reason: &str,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE admin_sessions SET revoked_at = now(), revoked_reason = $2
+         WHERE admin_user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(user_id)
+    .bind(reason)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 pub(crate) fn validate_name(name: &str) -> Result<&str, AppError> {

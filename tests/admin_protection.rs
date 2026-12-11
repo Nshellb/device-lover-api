@@ -199,8 +199,18 @@ async fn account_management_is_owner_only() {
     let app = test_app();
     let editor = token_with_role(AdminRole::Editor, false);
     let owner = token_with_role(AdminRole::Owner, false);
-    for method in [Method::GET, Method::POST] {
-        let uri = "/api/v1/admin/accounts";
+    let id = SOME_ID;
+    for (method, uri) in [
+        (Method::GET, "/api/v1/admin/accounts".to_owned()),
+        (Method::POST, "/api/v1/admin/accounts".to_owned()),
+        (Method::PATCH, format!("/api/v1/admin/accounts/{id}")),
+        (
+            Method::POST,
+            format!("/api/v1/admin/accounts/{id}/reset-password"),
+        ),
+        (Method::POST, format!("/api/v1/admin/accounts/{id}/unlock")),
+    ] {
+        let uri = uri.as_str();
         let (status, _) = call(&app, method.clone(), uri, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
         let (status, code) = call(&app, method.clone(), uri, Some(&editor)).await;

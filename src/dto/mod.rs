@@ -1,3 +1,4 @@
+mod admin_account;
 mod admin_auth;
 mod brand;
 mod camera;
@@ -7,6 +8,10 @@ mod route_miss;
 mod software_version;
 mod wireless_technology;
 
+pub use admin_account::{
+    AdminAccountResponse, AdminAccountStatus, CreateAdminAccountRequest,
+    CreatedAdminAccountResponse,
+};
 pub use admin_auth::{
     AdminChangePasswordRequest, AdminLoginRequest, AdminMeResponse, AdminRefreshRequest,
     AdminTokenResponse,

@@ -5,6 +5,7 @@
 //!   직전 RT가 grace(10초) 안에 다시 오면 동시 요청으로 보고 AT만 재발급,
 //!   grace 밖이면 탈취로 보고 세션 전체를 폐기한다.
 
+mod accounts;
 mod bootstrap;
 mod extract;
 mod password;
@@ -13,6 +14,7 @@ mod token;
 
 use serde::{Deserialize, Serialize};
 
+pub use accounts::{create_account, get_account, list_accounts};
 pub use bootstrap::bootstrap_admin;
 pub use extract::{AdminAuth, AdminSession, ClientMeta, OwnerAuth};
 pub use password::{

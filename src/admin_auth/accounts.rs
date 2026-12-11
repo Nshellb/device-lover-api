@@ -1,0 +1,200 @@
+//! 관리자 계정 관리(owner 전용). 4단계: 목록·생성.
+use argon2::password_hash::rand_core::{OsRng, RngCore};
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use super::{AdminRole, normalize_login_id, validate_login_id, validate_password};
+use crate::auth::hash_password;
+use crate::dto::{AdminAccountResponse, AdminAccountStatus, CreateAdminAccountRequest};
+use crate::error::AppError;
+use crate::state::AppState;
+
+const NAME_MAX_CHARS: usize = 50;
+const EMAIL_MAX_CHARS: usize = 254;
+const TEMPORARY_PASSWORD_CHARS: usize = 12;
+/// 임시 비밀번호 문자 집합. 눈으로 옮겨 적을 때 헷갈리는 0/O, 1/l/I는 뺐다.
+const TEMPORARY_PASSWORD_ALPHABET: &[u8] =
+    b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+
+#[derive(sqlx::FromRow)]
+struct AdminAccountRow {
+    id: Uuid,
+    login_id: String,
+    name: String,
+    email: Option<String>,
+    role: String,
+    status: String,
+    must_change_password: bool,
+    locked_until: Option<DateTime<Utc>>,
+    last_login_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    created_by_login_id: Option<String>,
+}
+
+const ACCOUNT_SELECT: &str = "
+    SELECT a.id, a.login_id, a.name, a.email, a.role, a.status, a.must_change_password,
+           a.locked_until, a.last_login_at, a.created_at, c.login_id AS created_by_login_id
+    FROM admin_users a
+    LEFT JOIN admin_users c ON c.id = a.created_by";
+
+impl AdminAccountRow {
+    fn into_response(self, now: DateTime<Utc>) -> Result<AdminAccountResponse, AppError> {
+        Ok(AdminAccountResponse {
+            id: self.id,
+            login_id: self.login_id,
+            name: self.name,
+            email: self.email,
+            role: AdminRole::parse(&self.role).ok_or(AppError::Internal)?,
+            status: AdminAccountStatus::parse(&self.status).ok_or(AppError::Internal)?,
+            must_change_password: self.must_change_password,
+            // 지난 잠금은 의미가 없으니 현재 잠겨 있을 때만 내려준다.
+            locked_until: self.locked_until.filter(|until| *until > now),
+            last_login_at: self.last_login_at,
+            created_at: self.created_at,
+            created_by_login_id: self.created_by_login_id,
+        })
+    }
+}
+
+pub async fn list_accounts(state: &AppState) -> Result<Vec<AdminAccountResponse>, AppError> {
+    let now = Utc::now();
+    sqlx::query_as::<_, AdminAccountRow>(&format!(
+        "{ACCOUNT_SELECT} ORDER BY a.status = 'active' DESC, a.created_at, a.login_id"
+    ))
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|row| row.into_response(now))
+    .collect()
+}
+
+pub async fn get_account(state: &AppState, id: Uuid) -> Result<AdminAccountResponse, AppError> {
+    sqlx::query_as::<_, AdminAccountRow>(&format!("{ACCOUNT_SELECT} WHERE a.id = $1"))
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?
+        .into_response(Utc::now())
+}
+
+/// 계정을 만들고 (계정, 임시 비밀번호)를 돌려준다. 임시 비밀번호는 저장하지 않으므로
+/// 이 응답에서 한 번만 볼 수 있다. 새 계정은 첫 로그인 때 비밀번호 변경이 강제된다.
+pub async fn create_account(
+    state: &AppState,
+    created_by: Uuid,
+    request: &CreateAdminAccountRequest,
+) -> Result<(AdminAccountResponse, String), AppError> {
+    let login_id = normalize_login_id(&request.login_id);
+    validate_login_id(&login_id)?;
+    let name = validate_name(&request.name)?;
+    let email = validate_email(request.email.as_deref())?;
+
+    let temporary_password = generate_temporary_password();
+    let password_hash = hash_password(&temporary_password)?;
+
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO admin_users
+             (login_id, name, email, password_hash, role, must_change_password, created_by)
+         VALUES ($1, $2, $3, $4, $5, true, $6)
+         RETURNING id",
+    )
+    .bind(&login_id)
+    .bind(name)
+    .bind(email)
+    .bind(password_hash)
+    .bind(request.role.as_str())
+    .bind(created_by)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|error| match &error {
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("23505") => {
+            AppError::Conflict("loginId already exists".into())
+        }
+        _ => AppError::Database(error),
+    })?;
+
+    Ok((get_account(state, id).await?, temporary_password))
+}
+
+pub(crate) fn validate_name(name: &str) -> Result<&str, AppError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > NAME_MAX_CHARS {
+        return Err(AppError::Validation(format!(
+            "name must be 1-{NAME_MAX_CHARS} characters"
+        )));
+    }
+    Ok(name)
+}
+
+pub(crate) fn validate_email(email: Option<&str>) -> Result<Option<&str>, AppError> {
+    let Some(email) = email.map(str::trim).filter(|email| !email.is_empty()) else {
+        return Ok(None);
+    };
+    let valid = email.chars().count() <= EMAIL_MAX_CHARS
+        && !email.chars().any(char::is_whitespace)
+        && email
+            .split_once('@')
+            .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'));
+    if !valid {
+        return Err(AppError::Validation("email is invalid".into()));
+    }
+    Ok(Some(email))
+}
+
+pub(crate) fn generate_temporary_password() -> String {
+    loop {
+        let password: String = (0..TEMPORARY_PASSWORD_CHARS)
+            .map(|_| {
+                TEMPORARY_PASSWORD_ALPHABET[random_index(TEMPORARY_PASSWORD_ALPHABET.len())] as char
+            })
+            .collect();
+        // 영문만 또는 숫자만 나오면 정책(2종 조합)에 걸리므로 다시 뽑는다.
+        if validate_password(&password).is_ok() {
+            return password;
+        }
+    }
+}
+
+/// 0..len 균등 난수(나머지 편향 없이 기각 샘플링).
+fn random_index(len: usize) -> usize {
+    let len = len as u32;
+    let zone = u32::MAX - (u32::MAX % len);
+    loop {
+        let value = OsRng.next_u32();
+        if value < zone {
+            return (value % len) as usize;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temporary_passwords_follow_policy_and_alphabet() {
+        for _ in 0..200 {
+            let password = generate_temporary_password();
+            assert_eq!(password.len(), TEMPORARY_PASSWORD_CHARS);
+            assert!(validate_password(&password).is_ok());
+            assert!(
+                password
+                    .bytes()
+                    .all(|b| TEMPORARY_PASSWORD_ALPHABET.contains(&b))
+            );
+        }
+    }
+
+    #[test]
+    fn name_and_email_rules() {
+        assert_eq!(validate_name("  홍길동 ").unwrap(), "홍길동");
+        assert!(validate_name("   ").is_err());
+        assert!(validate_name(&"가".repeat(51)).is_err());
+        assert_eq!(validate_email(None).unwrap(), None);
+        assert_eq!(validate_email(Some("  ")).unwrap(), None);
+        assert_eq!(validate_email(Some(" a@b.co ")).unwrap(), Some("a@b.co"));
+        assert!(validate_email(Some("ab.co")).is_err());
+        assert!(validate_email(Some("a@localhost")).is_err());
+        assert!(validate_email(Some("a b@c.co")).is_err());
+    }
+}

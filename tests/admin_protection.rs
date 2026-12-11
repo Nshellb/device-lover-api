@@ -32,13 +32,17 @@ fn test_app() -> Router {
 }
 
 fn token(must_change_password: bool) -> String {
+    token_with_role(AdminRole::Editor, must_change_password)
+}
+
+fn token_with_role(role: AdminRole, must_change_password: bool) -> String {
     encode_access_token(
         ADMIN_JWT_SECRET,
         chrono::Duration::minutes(15),
         chrono::Utc::now(),
         Uuid::new_v4(),
         Uuid::new_v4(),
-        AdminRole::Editor,
+        role,
         must_change_password,
     )
     .unwrap()
@@ -187,5 +191,25 @@ async fn removed_fo_user_routes_are_gone() {
     ] {
         let (status, _) = call(&app, method.clone(), &uri, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn account_management_is_owner_only() {
+    let app = test_app();
+    let editor = token_with_role(AdminRole::Editor, false);
+    let owner = token_with_role(AdminRole::Owner, false);
+    for method in [Method::GET, Method::POST] {
+        let uri = "/api/v1/admin/accounts";
+        let (status, _) = call(&app, method.clone(), uri, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        let (status, code) = call(&app, method.clone(), uri, Some(&editor)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(code, "forbidden", "{method} {uri}");
+        let (status, _) = call(&app, method.clone(), uri, Some(&owner)).await;
+        assert!(
+            status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN,
+            "{method} {uri} -> {status}"
+        );
     }
 }

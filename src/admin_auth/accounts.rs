@@ -208,7 +208,7 @@ pub async fn reset_password(
     let updated = sqlx::query(
         "UPDATE admin_users
          SET password_hash = $2, must_change_password = true, password_changed_at = now(),
-             failed_login_count = 0, locked_until = NULL, updated_at = now()
+             locked_until = NULL, failures_reset_at = now(), updated_at = now()
          WHERE id = $1",
     )
     .bind(target_id)
@@ -232,7 +232,7 @@ pub async fn unlock_account(
     target_id: Uuid,
 ) -> Result<AdminAccountResponse, AppError> {
     let updated = sqlx::query(
-        "UPDATE admin_users SET failed_login_count = 0, locked_until = NULL WHERE id = $1",
+        "UPDATE admin_users SET locked_until = NULL, failures_reset_at = now() WHERE id = $1",
     )
     .bind(target_id)
     .execute(&state.db)
@@ -299,7 +299,7 @@ pub async fn enable_account(
     sqlx::query(
         "UPDATE admin_users
          SET status = 'active', disabled_at = NULL, disabled_by = NULL,
-             failed_login_count = 0, locked_until = NULL, updated_at = now()
+             locked_until = NULL, failures_reset_at = now(), updated_at = now()
          WHERE id = $1 AND status = 'disabled'",
     )
     .bind(target_id)
@@ -307,6 +307,63 @@ pub async fn enable_account(
     .await?;
     // 0행이면 없는 계정(404)이거나 이미 활성(현재 상태)이다. 어느 쪽이든 get_account가 맞게 답한다.
     get_account(state, target_id).await
+}
+
+pub struct RecoveredAccount {
+    pub login_id: String,
+    pub role: AdminRole,
+    pub temporary_password: String,
+}
+
+/// 서버 콘솔용 복구(`device-lover-api admin-recover`). BO에 들어갈 수 있는 오너가 없을 때
+/// (유일한 오너가 비밀번호를 잊었거나 잠겼을 때) 쓴다. 계정을 활성화하고 잠금을 풀고 새 임시
+/// 비밀번호를 발급하며, 기존 세션은 모두 폐기한다. `make_owner`면 오너로 올린다.
+/// DB 접근 권한이 곧 이 권한이므로 별도 인증은 없다.
+pub async fn recover_account(
+    db: &sqlx::PgPool,
+    login_id: &str,
+    make_owner: bool,
+) -> Result<RecoveredAccount, AppError> {
+    let login_id = normalize_login_id(login_id);
+    let temporary_password = generate_temporary_password();
+    let password_hash = hash_password(&temporary_password)?;
+    let mut tx = db.begin().await?;
+    lock_owner_guard(&mut tx).await?;
+
+    let row: Option<(Uuid, String)> = sqlx::query_as(
+        "UPDATE admin_users
+         SET status = 'active', disabled_at = NULL, disabled_by = NULL,
+             role = CASE WHEN $3 THEN 'owner' ELSE role END,
+             password_hash = $2, must_change_password = true, password_changed_at = now(),
+             locked_until = NULL, failures_reset_at = now(), updated_at = now()
+         WHERE login_id = $1
+         RETURNING id, role",
+    )
+    .bind(&login_id)
+    .bind(password_hash)
+    .bind(make_owner)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((id, role)) = row else {
+        return Err(AppError::NotFound);
+    };
+
+    revoke_all_sessions(&mut tx, id, "recovered").await?;
+    sqlx::query(
+        "INSERT INTO admin_login_events (admin_user_id, login_id, event, user_agent)
+         VALUES ($1, $2, 'account_recovered', 'admin-recover CLI')",
+    )
+    .bind(id)
+    .bind(&login_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(RecoveredAccount {
+        login_id,
+        role: AdminRole::parse(&role).ok_or(AppError::Internal)?,
+        temporary_password,
+    })
 }
 
 /// 오너 수에 영향을 주는 변경(권한 변경·비활성화)을 한 번에 하나씩 처리하게 하는 트랜잭션 잠금.

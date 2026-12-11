@@ -93,3 +93,9 @@ pub fn shared_editor_bearer() -> String {
         .unwrap_or_else(|| sessionless_token(AdminRole::Editor));
     format!("Bearer {token}")
 }
+
+/// 테스트용 임의 IP(문서용 대역이 아닌 10.0.0.0/8 안에서 무작위).
+pub fn random_ip() -> String {
+    let bytes = *Uuid::new_v4().as_bytes();
+    format!("10.{}.{}.{}", bytes[0], bytes[1], bytes[2])
+}

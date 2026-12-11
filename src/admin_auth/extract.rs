@@ -1,8 +1,10 @@
 use std::convert::Infallible;
+use std::net::IpAddr;
 
 use axum::extract::FromRequestParts;
 use axum::http::header::{AUTHORIZATION, USER_AGENT};
 use axum::http::request::Parts;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{AdminRole, decode_access_token};
@@ -98,18 +100,28 @@ impl FromRequestParts<AppState> for OwnerAuth {
     }
 }
 
-/// 접속기록용 클라이언트 정보. BO 서버(BFF)를 거쳐 오므로 `X-Forwarded-For`의
-/// 첫 값을 쓴다. 위조 가능한 값이라 기록용으로만 쓰고 판단에는 쓰지 않는다.
+/// BO 서버(BFF)가 API를 부를 때 싣는 헤더.
+pub const PROXY_SECRET_HEADER: &str = "x-admin-proxy-secret";
+pub const CLIENT_IP_HEADER: &str = "x-admin-client-ip";
+
+/// 로그인 요청의 클라이언트 정보. 접속기록과 로그인 시도 제한(IP별)에 쓴다.
+/// - `ADMIN_PROXY_SECRET`이 설정돼 있고 요청의 비밀값이 맞으면(BO 경유) `X-Admin-Client-Ip`를 믿는다.
+/// - 그 외에는 `X-Forwarded-For` 첫 값. 위조할 수 있으므로 비밀값이 설정된 환경에서는
+///   로그인 자체가 BO 경유(`via_proxy`)만 허용된다(service::login).
 #[derive(Clone, Debug, Default)]
 pub struct ClientMeta {
     pub ip: Option<String>,
     pub user_agent: Option<String>,
+    pub via_proxy: bool,
 }
 
-impl<S: Send + Sync> FromRequestParts<S> for ClientMeta {
+impl FromRequestParts<AppState> for ClientMeta {
     type Rejection = Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
         let header = |name: &str| {
             parts
                 .headers
@@ -119,14 +131,38 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientMeta {
                 .filter(|value| !value.is_empty())
         };
 
-        let ip = header("x-forwarded-for")
-            .and_then(|value| value.split(',').next())
-            .map(|value| truncate(value.trim(), MAX_IP_CHARS));
+        let via_proxy = state
+            .settings
+            .admin
+            .proxy_secret
+            .as_deref()
+            .zip(header(PROXY_SECRET_HEADER))
+            .is_some_and(|(expected, given)| secrets_match(expected, given));
+
+        let ip = if via_proxy {
+            // BO가 확인한 클라이언트 IP. 형식이 아니면 버린다(집계 키가 오염되지 않게).
+            header(CLIENT_IP_HEADER)
+                .and_then(|value| value.parse::<IpAddr>().ok())
+                .map(|ip| ip.to_string())
+        } else {
+            header("x-forwarded-for")
+                .and_then(|value| value.split(',').next())
+                .map(|value| truncate(value.trim(), MAX_IP_CHARS))
+        };
         let user_agent =
             header(USER_AGENT.as_str()).map(|value| truncate(value, MAX_USER_AGENT_CHARS));
 
-        Ok(Self { ip, user_agent })
+        Ok(Self {
+            ip,
+            user_agent,
+            via_proxy,
+        })
     }
+}
+
+/// 비교 시간으로 비밀값이 드러나지 않게 해시끼리 비교한다.
+fn secrets_match(expected: &str, given: &str) -> bool {
+    Sha256::digest(expected.as_bytes()) == Sha256::digest(given.as_bytes())
 }
 
 fn bearer_token(parts: &Parts) -> Option<&str> {

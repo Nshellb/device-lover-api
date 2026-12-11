@@ -31,6 +31,8 @@ services:
       # 최초 owner 계정. 관리자가 한 명도 없을 때만 생성된다(값은 셸 또는 .env에서).
       ADMIN_BOOTSTRAP_LOGIN_ID: ${ADMIN_BOOTSTRAP_LOGIN_ID:-}
       ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
+      # BO 서버와 같은 값. 운영에서는 필수(로그인을 BO 경유로만 받고 IP별 시도 제한을 믿을 수 있게).
+      ADMIN_PROXY_SECRET: ${ADMIN_PROXY_SECRET:-}
     ports:
       - "4040:4040"
 

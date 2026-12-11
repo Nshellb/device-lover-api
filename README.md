@@ -80,7 +80,7 @@ FO의 잘못된 기기 경로는 `POST /api/v1/route-misses`로 수집해 `route
 
 ## BO 관리자 인증
 
-BO 계정은 `admin_users`를 쓴다(FO 회원 기능은 아직 없다. `users` 테이블만 남아 있다). API는 `/api/v1/admin/auth/*`, `/api/v1/admin/me`이며 Swagger의 `admin-auth` 태그에서 확인한다.
+BO 계정은 `admin_users`를 쓴다(FO 회원 기능은 아직 없다. `users` 테이블만 남아 있다). API는 `/api/v1/admin/auth/*`, `/api/v1/admin/me`, 계정 관리(owner 전용) `/api/v1/admin/accounts/*`이며 Swagger의 `admin-auth`·`admin-accounts` 태그에서 확인한다.
 
 | 환경변수 | 필수 | 기본값 | 설명 |
 |---|---|---|---|
@@ -88,10 +88,29 @@ BO 계정은 `admin_users`를 쓴다(FO 회원 기능은 아직 없다. `users` 
 | `ADMIN_AT_TTL_MIN` | | 15 | AT 수명(분) |
 | `ADMIN_RT_IDLE_MIN` | | 120 | RT 무활동 만료(분). refresh할 때마다 연장 |
 | `ADMIN_RT_ABSOLUTE_HOURS` | | 12 | RT 절대 만료(시간). 로그인 시점 기준, 연장 안 됨 |
-| `ADMIN_BOOTSTRAP_LOGIN_ID` / `ADMIN_BOOTSTRAP_PASSWORD` | | - | 최초 owner 계정. 관리자가 한 명도 없을 때만 생성되고, 첫 로그인 때 비밀번호 변경이 강제된다. 생성 후에는 지워도 된다 |
+| `ADMIN_BOOTSTRAP_LOGIN_ID` / `ADMIN_BOOTSTRAP_PASSWORD` | | - | 최초 owner 계정. 관리자가 한 명도 없을 때만 생성되고, 첫 로그인 때 비밀번호 변경이 강제된다. 생성 후에는 지운다 |
+| `ADMIN_PROXY_SECRET` | 운영 ✅ | - | BO 서버와 같은 값(32바이트 이상). 설정하면 로그인은 BO를 거친 요청만 받고, 시도 제한의 IP로 BO가 보낸 `X-Admin-Client-Ip`를 쓴다. 없으면 `X-Forwarded-For`를 쓰는데 API를 직접 불러 위조할 수 있다 |
 
-정책(코드 상수): 비밀번호 10자 이상·영문/숫자/특수문자 중 2종 이상, 로그인 5회 연속 실패 시 15분 잠금, 계정당 활성 세션 5개, 동시 refresh 유예 10초.
+정책(코드 상수): 비밀번호 10자 이상·영문/숫자/특수문자 중 2종 이상, 계정당 활성 세션 5개, 동시 refresh 유예 10초.
+
+로그인 시도 제한(실패는 `admin_login_events`에서 시간창으로 센다):
+
+- 같은 IP·같은 계정 15분에 5회 실패 → 그 IP만 15분간 429(`too_many_attempts`). 다른 IP의 사용자는 영향 없음
+- 같은 IP 전체 15분에 20회 실패(없는 아이디 포함) → 그 IP 429
+- 모든 IP를 합쳐 한 계정 1시간에 30회 실패 → 계정 15분 잠금 423(`account_locked`). owner가 BO에서 잠금 해제 가능
+- 로그인 성공·잠금 해제·비밀번호 초기화·재활성화 이전의 실패는 세지 않는다
+
+### 오너 복구
+
+BO에 들어갈 수 있는 오너가 없을 때(유일한 오너가 비밀번호를 잊었거나 잠겼을 때) 서버 콘솔에서 복구한다. 계정을 활성화하고 잠금을 풀고 새 임시 비밀번호를 출력한다(기존 로그인은 모두 종료, 첫 로그인 때 변경 강제). `--make-owner`는 오너로 올린다. `DATABASE_URL`만 있으면 된다.
+
+```bash
+# 로컬
+cargo run -- admin-recover nshellb
+# 컨테이너
+docker compose exec api ./device-lover-api admin-recover nshellb --make-owner
+```
 
 - AT: JWT(`aud=bo`). 폐기할 수 없으므로 수명을 짧게 둔다.
 - RT: 랜덤 256비트. DB에는 SHA-256 해시만 저장하고 refresh마다 회전한다. 회전된 RT가 10초 뒤 다시 오면 탈취로 보고 세션을 폐기한다.
-- 로그인·로그아웃·잠금·재사용 감지·비밀번호 변경은 `admin_login_events`에 남는다.
+- 로그인·로그아웃·잠금·시도 제한·재사용 감지·비밀번호 변경·콘솔 복구는 `admin_login_events`에 남는다.

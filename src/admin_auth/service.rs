@@ -15,8 +15,17 @@ use crate::error::AppError;
 use crate::models::{AdminSessionRow, AdminUserRow};
 use crate::state::AppState;
 
-/// 연속 실패 허용 횟수. 이 횟수에 도달하면 잠근다.
-pub const MAX_FAILED_LOGINS: i32 = 5;
+// 로그인 시도 제한. 실패는 admin_login_events에 남기고 시간창으로 센다.
+// 같은 IP에서 한 계정을 5번 틀리면 그 IP만 막고(429), 계정 전체 잠금(423)은 여러 IP에서
+// 1시간에 30번 틀렸을 때만 건다. IP 하나로는 15분에 5번까지라 남의 계정을 잠글 수 없다.
+/// 같은 IP·같은 계정 실패 허용 횟수(시간창 안)
+pub const MAX_FAILURES_PER_IP_AND_ACCOUNT: i64 = 5;
+/// 같은 IP의 전체 실패 허용 횟수(여러 계정에 돌려 넣는 시도 차단)
+pub const MAX_FAILURES_PER_IP: i64 = 20;
+pub const IP_THROTTLE_WINDOW_MINUTES: i32 = 15;
+/// 모든 IP를 합친 계정 실패 허용 횟수. 넘으면 계정을 잠근다(분산 대입 차단).
+pub const MAX_FAILURES_PER_ACCOUNT: i64 = 30;
+pub const ACCOUNT_FAILURE_WINDOW_MINUTES: i32 = 60;
 pub const LOCK_DURATION_MINUTES: i32 = 15;
 /// 계정당 동시 활성 세션 수. 넘치면 가장 오래 안 쓴 세션부터 폐기한다.
 pub const MAX_ACTIVE_SESSIONS: i64 = 5;
@@ -38,6 +47,7 @@ enum LoginEvent {
     LoginSuccess,
     LoginFailure,
     LoginLocked,
+    LoginThrottled,
     Logout,
     RefreshReuseDetected,
     PasswordChanged,
@@ -49,6 +59,7 @@ impl LoginEvent {
             Self::LoginSuccess => "login_success",
             Self::LoginFailure => "login_failure",
             Self::LoginLocked => "login_locked",
+            Self::LoginThrottled => "login_throttled",
             Self::Logout => "logout",
             Self::RefreshReuseDetected => "refresh_reuse_detected",
             Self::PasswordChanged => "password_changed",
@@ -62,7 +73,18 @@ pub async fn login(
     password: &str,
     meta: &ClientMeta,
 ) -> Result<IssuedTokens, AppError> {
+    // 비밀값이 설정된 환경에서는 BO를 거친 요청만 받는다. API를 직접 불러 IP를 위조하거나
+    // 제한을 우회하는 걸 막는다.
+    if state.settings.admin.proxy_secret.is_some() && !meta.via_proxy {
+        return Err(AppError::Forbidden);
+    }
+
     let login_id = normalize_login_id(login_id);
+    if is_throttled(&state.db, &login_id, meta).await? {
+        record_event(&state.db, None, &login_id, LoginEvent::LoginThrottled, meta).await?;
+        return Err(AppError::TooManyAttempts);
+    }
+
     let user = sqlx::query_as::<_, AdminUserRow>("SELECT * FROM admin_users WHERE login_id = $1")
         .bind(&login_id)
         .fetch_optional(&state.db)
@@ -89,18 +111,26 @@ pub async fn login(
     }
 
     if !verify_password(password, &user.password_hash) {
-        let locked = register_login_failure(&state.db, user.id).await?;
-        let event = if locked {
-            LoginEvent::LoginLocked
-        } else {
-            LoginEvent::LoginFailure
-        };
-        record_event(&state.db, Some(user.id), &login_id, event, meta).await?;
-        return Err(if locked {
-            AppError::AccountLocked
-        } else {
-            AppError::Unauthorized
-        });
+        record_event(
+            &state.db,
+            Some(user.id),
+            &login_id,
+            LoginEvent::LoginFailure,
+            meta,
+        )
+        .await?;
+        if lock_if_too_many_failures(&state.db, user.id, &login_id).await? {
+            record_event(
+                &state.db,
+                Some(user.id),
+                &login_id,
+                LoginEvent::LoginLocked,
+                meta,
+            )
+            .await?;
+            return Err(AppError::AccountLocked);
+        }
+        return Err(AppError::Unauthorized);
     }
 
     if user.status != "active" {
@@ -121,7 +151,7 @@ pub async fn login(
 
     sqlx::query(
         "UPDATE admin_users
-         SET failed_login_count = 0, locked_until = NULL, last_login_at = $2
+         SET locked_until = NULL, failures_reset_at = $2, last_login_at = $2
          WHERE id = $1",
     )
     .bind(user.id)
@@ -434,27 +464,67 @@ fn issue(
 
 /// 실패 횟수를 올리고, 한도에 닿으면 잠근 뒤 횟수를 0으로 되돌린다.
 /// 반환값: 이번 실패로 잠겼는지.
-async fn register_login_failure(
+/// 이 IP에서 이 계정(또는 이 IP 전체)의 최근 실패가 한도를 넘었는지. 비밀번호 검증 전에 본다.
+/// 계정 실패는 마지막 로그인 성공·잠금 해제 이후 것만 센다(오타 몇 번 뒤 로그인한 사람이 다음에
+/// 바로 막히지 않게). 없는 아이디도 기록·집계돼 아이디 존재 여부와 무관하게 동작한다.
+async fn is_throttled(
     executor: impl Executor<'_, Database = Postgres>,
-    user_id: Uuid,
+    login_id: &str,
+    meta: &ClientMeta,
 ) -> Result<bool, AppError> {
-    let locked: bool = sqlx::query_scalar(
-        "UPDATE admin_users
-         SET failed_login_count = CASE WHEN failed_login_count + 1 >= $2 THEN 0
-                                       ELSE failed_login_count + 1 END,
-             locked_until = CASE WHEN failed_login_count + 1 >= $2
-                                 THEN now() + make_interval(mins => $3)
-                                 ELSE locked_until END
-         WHERE id = $1
-         RETURNING COALESCE(locked_until > now(), false)",
+    let (same_account, same_ip): (i64, i64) = sqlx::query_as(
+        "SELECT
+             count(*) FILTER (
+                 WHERE e.login_id = $1
+                   AND e.created_at > COALESCE(
+                       (SELECT failures_reset_at FROM admin_users WHERE login_id = $1),
+                       '-infinity')
+             ),
+             count(*)
+         FROM admin_login_events e
+         WHERE e.event = 'login_failure'
+           AND e.ip IS NOT DISTINCT FROM $2
+           AND e.created_at > now() - make_interval(mins => $3)",
     )
-    .bind(user_id)
-    .bind(MAX_FAILED_LOGINS)
-    .bind(LOCK_DURATION_MINUTES)
+    .bind(event_login_id(login_id))
+    .bind(&meta.ip)
+    .bind(IP_THROTTLE_WINDOW_MINUTES)
     .fetch_one(executor)
     .await?;
 
-    Ok(locked)
+    Ok(same_account >= MAX_FAILURES_PER_IP_AND_ACCOUNT || same_ip >= MAX_FAILURES_PER_IP)
+}
+
+/// 모든 IP를 합친 최근 실패가 한도에 닿으면 계정을 잠그고 true. 방금 실패는 이미 기록돼 있다.
+async fn lock_if_too_many_failures(
+    executor: impl Executor<'_, Database = Postgres>,
+    user_id: Uuid,
+    login_id: &str,
+) -> Result<bool, AppError> {
+    let locked: Option<bool> = sqlx::query_scalar(
+        "UPDATE admin_users u
+         SET locked_until = now() + make_interval(mins => $4)
+         WHERE u.id = $1
+           AND (SELECT count(*) FROM admin_login_events e
+                WHERE e.event = 'login_failure' AND e.login_id = $2
+                  AND e.created_at > GREATEST(now() - make_interval(mins => $3),
+                                              COALESCE(u.failures_reset_at, '-infinity'))) >= $5
+         RETURNING true",
+    )
+    .bind(user_id)
+    .bind(event_login_id(login_id))
+    .bind(ACCOUNT_FAILURE_WINDOW_MINUTES)
+    .bind(LOCK_DURATION_MINUTES)
+    .bind(MAX_FAILURES_PER_ACCOUNT)
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(locked.unwrap_or(false))
+}
+
+/// 접속기록의 login_id는 64자까지만 저장한다. 집계도 같은 값으로 센다.
+fn event_login_id(login_id: &str) -> String {
+    login_id.chars().take(64).collect()
 }
 
 async fn prune_sessions(tx: &mut Transaction<'_, Postgres>, user_id: Uuid) -> Result<(), AppError> {
@@ -545,7 +615,7 @@ async fn record_event(
          VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(user_id)
-    .bind(login_id.chars().take(64).collect::<String>())
+    .bind(event_login_id(login_id))
     .bind(event.as_str())
     .bind(&meta.ip)
     .bind(&meta.user_agent)

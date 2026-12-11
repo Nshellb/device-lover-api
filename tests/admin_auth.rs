@@ -1,3 +1,5 @@
+mod support;
+
 use std::time::Duration;
 
 use axum::Router;
@@ -79,7 +81,11 @@ async fn send(
     token: Option<&str>,
     body: Option<Value>,
 ) -> Response {
-    let mut request = Request::builder().method(method).uri(uri);
+    // 요청마다 다른 IP: 공유 테스트 DB에서 IP별 로그인 제한이 테스트끼리 섞이지 않게 한다.
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-forwarded-for", support::random_ip());
     if let Some(token) = token {
         request = request.header(AUTHORIZATION, format!("Bearer {token}"));
     }
@@ -211,7 +217,7 @@ async fn login_me_and_refresh_rotation_with_reuse_detection() {
 }
 
 #[tokio::test]
-async fn wrong_password_and_unknown_id_share_401_then_lock_after_five_failures() {
+async fn wrong_password_and_unknown_id_share_401_and_locked_account_is_423() {
     let Some((app, pool)) = connected_test_app().await else {
         return;
     };
@@ -219,20 +225,26 @@ async fn wrong_password_and_unknown_id_share_401_then_lock_after_five_failures()
 
     let unknown = login(&app, &unique_login_id(), PASSWORD).await;
     assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED);
+    let wrong = login(&app, &login_id, "wrong12345").await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        json_body(unknown).await["error"]["code"],
+        json_body(wrong).await["error"]["code"]
+    );
 
-    for _ in 0..4 {
-        let response = login(&app, &login_id, "wrong12345").await;
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-    let fifth = login(&app, &login_id, "wrong12345").await;
-    assert_eq!(fifth.status(), StatusCode::LOCKED);
-
-    // 잠긴 동안에는 올바른 비밀번호도 거부
+    // 잠긴 동안에는 올바른 비밀번호도 거부(잠금 조건은 tests/admin_login_limits.rs)
+    sqlx::query(
+        "UPDATE admin_users SET locked_until = now() + interval '10 minutes' WHERE login_id = $1",
+    )
+    .bind(&login_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let response = login(&app, &login_id, PASSWORD).await;
     assert_eq!(response.status(), StatusCode::LOCKED);
     assert_eq!(json_body(response).await["error"]["code"], "account_locked");
 
-    // 잠금이 풀리면 로그인되고 실패 횟수는 초기화돼 있다.
+    // 잠금이 풀리면 로그인된다.
     sqlx::query(
         "UPDATE admin_users SET locked_until = now() - interval '1 second' WHERE login_id = $1",
     )

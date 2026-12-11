@@ -15,18 +15,22 @@ mod token;
 use serde::{Deserialize, Serialize};
 
 pub use accounts::{
-    create_account, disable_account, enable_account, get_account, list_accounts, reset_password,
-    unlock_account, update_account,
+    RecoveredAccount, create_account, disable_account, enable_account, get_account, list_accounts,
+    recover_account, reset_password, unlock_account, update_account,
 };
 pub use bootstrap::bootstrap_admin;
-pub use extract::{AdminAuth, AdminSession, ClientMeta, OwnerAuth};
+pub use extract::{
+    AdminAuth, AdminSession, CLIENT_IP_HEADER, ClientMeta, OwnerAuth, PROXY_SECRET_HEADER,
+};
 pub use password::{
     MAX_PASSWORD_CHARS, MIN_CHARACTER_KINDS, MIN_PASSWORD_CHARS, normalize_login_id,
     validate_login_id, validate_password,
 };
 pub use service::{
-    IssuedTokens, LOCK_DURATION_MINUTES, MAX_ACTIVE_SESSIONS, MAX_FAILED_LOGINS,
-    REFRESH_GRACE_SECONDS, change_password, login, logout, me, refresh,
+    ACCOUNT_FAILURE_WINDOW_MINUTES, IP_THROTTLE_WINDOW_MINUTES, IssuedTokens,
+    LOCK_DURATION_MINUTES, MAX_ACTIVE_SESSIONS, MAX_FAILURES_PER_ACCOUNT, MAX_FAILURES_PER_IP,
+    MAX_FAILURES_PER_IP_AND_ACCOUNT, REFRESH_GRACE_SECONDS, change_password, login, logout, me,
+    refresh,
 };
 pub use token::{
     ADMIN_AUDIENCE, AdminClaims, decode_access_token, encode_access_token, generate_refresh_token,

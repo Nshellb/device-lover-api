@@ -12,7 +12,8 @@ pub struct Settings {
 }
 
 /// BO 관리자 인증 설정. 수명은 env로 조정하고, 나머지 정책은 코드 상수로 둔다.
-#[derive(Clone, Debug)]
+/// Debug는 비밀값을 가린다(아래 수동 구현).
+#[derive(Clone)]
 pub struct AdminAuthSettings {
     pub jwt_secret: String,
     pub access_token_ttl: Duration,
@@ -20,6 +21,26 @@ pub struct AdminAuthSettings {
     pub refresh_absolute_ttl: Duration,
     /// 관리자 계정이 하나도 없을 때만 쓰는 최초 owner 계정.
     pub bootstrap: Option<BootstrapAdmin>,
+    /// BO 서버만 아는 공유 비밀값. 설정하면 로그인은 이 값을 실은 요청(BO 경유)만 받고,
+    /// 로그인 시도 제한의 IP는 BO가 보낸 `X-Admin-Client-Ip`를 쓴다. 없으면 `X-Forwarded-For`
+    /// 첫 값을 쓰는데, API를 직접 부르면 위조할 수 있어 운영에서는 설정해야 한다.
+    pub proxy_secret: Option<String>,
+}
+
+impl std::fmt::Debug for AdminAuthSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminAuthSettings")
+            .field("jwt_secret", &"<redacted>")
+            .field("access_token_ttl", &self.access_token_ttl)
+            .field("refresh_idle_ttl", &self.refresh_idle_ttl)
+            .field("refresh_absolute_ttl", &self.refresh_absolute_ttl)
+            .field("bootstrap", &self.bootstrap)
+            .field(
+                "proxy_secret",
+                &self.proxy_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 #[derive(Clone)]
@@ -51,6 +72,7 @@ impl AdminAuthSettings {
             refresh_idle_ttl: Duration::minutes(Self::DEFAULT_REFRESH_IDLE_MINUTES),
             refresh_absolute_ttl: Duration::hours(Self::DEFAULT_REFRESH_ABSOLUTE_HOURS),
             bootstrap: None,
+            proxy_secret: None,
         }
     }
 
@@ -82,6 +104,17 @@ impl AdminAuthSettings {
             (None, None) => None,
             _ => return Err(ConfigError::AdminBootstrapIncomplete),
         };
+
+        settings.proxy_secret = non_empty_env("ADMIN_PROXY_SECRET");
+        if settings
+            .proxy_secret
+            .as_ref()
+            .is_some_and(|secret| secret.len() < Self::MIN_SECRET_BYTES)
+        {
+            return Err(ConfigError::AdminProxySecretTooShort(
+                Self::MIN_SECRET_BYTES,
+            ));
+        }
 
         Ok(settings)
     }
@@ -120,6 +153,8 @@ pub enum ConfigError {
     InvalidPositiveNumber(&'static str),
     #[error("ADMIN_BOOTSTRAP_LOGIN_ID and ADMIN_BOOTSTRAP_PASSWORD must be set together")]
     AdminBootstrapIncomplete,
+    #[error("ADMIN_PROXY_SECRET must be at least {0} bytes")]
+    AdminProxySecretTooShort(usize),
 }
 
 impl Settings {

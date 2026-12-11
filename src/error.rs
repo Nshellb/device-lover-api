@@ -21,6 +21,8 @@ pub enum AppError {
     PasswordChangeRequired,
     #[error("account locked")]
     AccountLocked,
+    #[error("too many login attempts")]
+    TooManyAttempts,
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
     #[error("internal error")]
@@ -77,6 +79,11 @@ impl IntoResponse for AppError {
                 StatusCode::LOCKED,
                 "account_locked",
                 "account is temporarily locked after repeated login failures".to_string(),
+            ),
+            AppError::TooManyAttempts => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_attempts",
+                "too many login attempts; try again later".to_string(),
             ),
             AppError::Database(error) => {
                 tracing::error!(error = ?error, "database request failed");

@@ -1,3 +1,5 @@
+mod support;
+
 use std::time::Duration;
 
 use axum::Router;
@@ -73,7 +75,11 @@ async fn send(
     token: Option<&str>,
     body: Option<Value>,
 ) -> Response {
-    let mut request = Request::builder().method(method).uri(uri);
+    // 요청마다 다른 IP: 공유 테스트 DB에서 IP별 로그인 제한이 테스트끼리 섞이지 않게 한다.
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-forwarded-for", support::random_ip());
     if let Some(token) = token {
         request = request.header(AUTHORIZATION, format!("Bearer {token}"));
     }
@@ -435,9 +441,13 @@ async fn unlock_clears_login_lock() {
     let owner = access_token(&app, &insert_admin(&pool, "owner").await).await;
     let target_login_id = insert_admin(&pool, "editor").await;
     let target_id = account_id(&pool, &target_login_id).await;
-    for _ in 0..5 {
-        login(&app, &target_login_id, "wrong12345").await;
-    }
+    sqlx::query(
+        "UPDATE admin_users SET locked_until = now() + interval '10 minutes' WHERE id = $1",
+    )
+    .bind(target_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     assert_eq!(
         login(&app, &target_login_id, PASSWORD).await.status(),
         StatusCode::LOCKED

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use device_lover_api::admin_auth::bootstrap_admin;
 use device_lover_api::build_app;
 use device_lover_api::config::Settings;
 use device_lover_api::state::AppState;
@@ -27,6 +28,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPoolOptions::new().connect(&settings.database_url).await?;
 
     sqlx::migrate!("./migrations").run(&pool).await?;
+    bootstrap_admin(&pool, &settings.admin).await?;
 
     let state = AppState::new(settings.clone(), pool);
     let app = build_app(state, REQUEST_TIMEOUT);

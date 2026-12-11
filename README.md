@@ -35,6 +35,7 @@ PostgreSQL 16을 먼저 실행하고 `device_lover` 데이터베이스와 사용
 ```bash
 export DATABASE_URL='postgres://device_lover:device_lover@127.0.0.1:5432/device_lover'
 export JWT_SECRET='local-dev-secret-change-me'
+export ADMIN_JWT_SECRET='local-dev-admin-secret-change-me-32b'
 export HOST='127.0.0.1'
 export PORT='4040'
 cargo run
@@ -77,3 +78,21 @@ FO의 잘못된 기기 경로는 `POST /api/v1/route-misses`로 수집해 `route
 - [OpenAPI 3.1 계약 초안](docs/catalog-openapi.yaml)
 
 현재 구현된 계약은 `/api-docs/openapi.json`, Swagger UI는 `/swagger-ui`에서 확인한다. 카탈로그 설계와 seed 준비 사항은 [설계 문서](docs/catalog-design.md)에서 확인한다.
+
+## BO 관리자 인증
+
+BO 계정은 FO 회원(`users`)과 별도인 `admin_users`를 쓴다. API는 `/api/v1/admin/auth/*`, `/api/v1/admin/me`이며 Swagger의 `admin-auth` 태그에서 확인한다.
+
+| 환경변수 | 필수 | 기본값 | 설명 |
+|---|---|---|---|
+| `ADMIN_JWT_SECRET` | ✅ | - | AT 서명 키. 32바이트 이상, `JWT_SECRET`과 달라야 함 |
+| `ADMIN_AT_TTL_MIN` | | 15 | AT 수명(분) |
+| `ADMIN_RT_IDLE_MIN` | | 120 | RT 무활동 만료(분). refresh할 때마다 연장 |
+| `ADMIN_RT_ABSOLUTE_HOURS` | | 12 | RT 절대 만료(시간). 로그인 시점 기준, 연장 안 됨 |
+| `ADMIN_BOOTSTRAP_LOGIN_ID` / `ADMIN_BOOTSTRAP_PASSWORD` | | - | 최초 owner 계정. 관리자가 한 명도 없을 때만 생성되고, 첫 로그인 때 비밀번호 변경이 강제된다. 생성 후에는 지워도 된다 |
+
+정책(코드 상수): 비밀번호 10자 이상·영문/숫자/특수문자 중 2종 이상, 로그인 5회 연속 실패 시 15분 잠금, 계정당 활성 세션 5개, 동시 refresh 유예 10초.
+
+- AT: JWT(`aud=bo`). 폐기할 수 없으므로 수명을 짧게 둔다.
+- RT: 랜덤 256비트. DB에는 SHA-256 해시만 저장하고 refresh마다 회전한다. 회전된 RT가 10초 뒤 다시 오면 탈취로 보고 세션을 폐기한다.
+- 로그인·로그아웃·잠금·재사용 감지·비밀번호 변경은 `admin_login_events`에 남는다.

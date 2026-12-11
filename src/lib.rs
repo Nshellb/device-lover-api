@@ -1,3 +1,4 @@
+pub mod admin_auth;
 pub mod app;
 pub mod auth;
 pub mod catalog;

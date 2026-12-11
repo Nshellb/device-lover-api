@@ -1,3 +1,4 @@
+mod admin_auth;
 mod auth;
 mod brand;
 mod camera;
@@ -8,6 +9,10 @@ mod software_version;
 mod user;
 mod wireless_technology;
 
+pub use admin_auth::{
+    AdminChangePasswordRequest, AdminLoginRequest, AdminMeResponse, AdminRefreshRequest,
+    AdminTokenResponse,
+};
 pub use auth::{LoginRequest, TokenResponse};
 pub use brand::{AdminBrand, BrandInput};
 pub use camera::{

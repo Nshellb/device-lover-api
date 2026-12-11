@@ -2,6 +2,7 @@ use axum::Router;
 
 use crate::state::AppState;
 
+pub mod admin_auth;
 pub mod auth;
 pub mod brands;
 pub mod cameras;
@@ -25,4 +26,5 @@ pub fn router() -> Router<AppState> {
         .merge(software_versions::router())
         .merge(wireless_technologies::router())
         .merge(auth::router())
+        .merge(admin_auth::router())
 }

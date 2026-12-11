@@ -8,6 +8,11 @@
         crate::routes::users::update_user,
         crate::routes::users::delete_user,
         crate::routes::auth::login,
+        crate::routes::admin_auth::login,
+        crate::routes::admin_auth::refresh,
+        crate::routes::admin_auth::logout,
+        crate::routes::admin_auth::me,
+        crate::routes::admin_auth::change_password,
         crate::routes::cameras::list_cameras,
         crate::routes::cameras::compare_cameras,
         crate::routes::cameras::list_admin_cameras,
@@ -52,6 +57,12 @@
         crate::dto::UserResponse,
         crate::dto::LoginRequest,
         crate::dto::TokenResponse,
+        crate::dto::AdminLoginRequest,
+        crate::dto::AdminRefreshRequest,
+        crate::dto::AdminChangePasswordRequest,
+        crate::dto::AdminTokenResponse,
+        crate::dto::AdminMeResponse,
+        crate::admin_auth::AdminRole,
         crate::dto::CameraResponse,
         crate::dto::CameraListResponse,
         crate::dto::CameraComparisonResponse,
@@ -101,9 +112,30 @@
         (name = "health", description = "Service health"),
         (name = "users", description = "User management"),
         (name = "auth", description = "Authentication"),
+        (name = "admin-auth", description = "BO admin authentication (access token 15m, rotating refresh token)"),
         (name = "catalog", description = "Public device catalog"),
         (name = "analytics", description = "Privacy-limited product analytics collection"),
         (name = "admin", description = "Unauthenticated admin write API — no auth gate yet, add one before any real deployment"),
-    )
+    ),
+    modifiers(&AdminBearerScheme)
 )]
 pub struct ApiDoc;
+
+struct AdminBearerScheme;
+
+impl utoipa::Modify for AdminBearerScheme {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "admin_bearer",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .bearer_format("JWT")
+                    .build(),
+            ),
+        );
+    }
+}

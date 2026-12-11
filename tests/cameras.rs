@@ -23,6 +23,9 @@ fn test_app(database_url: &str) -> (Router, PgPool) {
         port: 0,
         database_url: database_url.to_owned(),
         jwt_secret: "test-jwt-secret".to_owned(),
+        admin: device_lover_api::config::AdminAuthSettings::new(
+            "test-admin-jwt-secret-at-least-32-bytes".to_owned(),
+        ),
     };
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(1))

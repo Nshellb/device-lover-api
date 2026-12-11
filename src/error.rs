@@ -15,6 +15,12 @@ pub enum AppError {
     Conflict(String),
     #[error("authentication required or invalid credentials")]
     Unauthorized,
+    #[error("permission denied")]
+    Forbidden,
+    #[error("password change required")]
+    PasswordChangeRequired,
+    #[error("account locked")]
+    AccountLocked,
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
     #[error("internal error")]
@@ -56,6 +62,21 @@ impl IntoResponse for AppError {
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
                 "authentication required or invalid credentials".to_string(),
+            ),
+            AppError::Forbidden => (
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "permission denied".to_string(),
+            ),
+            AppError::PasswordChangeRequired => (
+                StatusCode::FORBIDDEN,
+                "password_change_required",
+                "password change required".to_string(),
+            ),
+            AppError::AccountLocked => (
+                StatusCode::LOCKED,
+                "account_locked",
+                "account is temporarily locked after repeated login failures".to_string(),
             ),
             AppError::Database(error) => {
                 tracing::error!(error = ?error, "database request failed");

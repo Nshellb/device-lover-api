@@ -1,0 +1,54 @@
+//! BO(백오피스) 관리자 인증.
+//!
+//! - AT: JWT HS256, `aud = "bo"`, `ADMIN_JWT_SECRET`으로 서명. stateless라 폐기 불가 → 수명을 짧게(기본 15분).
+//! - RT: 불투명 랜덤값. DB에는 SHA-256 해시만 저장하고, refresh마다 회전한다.
+//!   직전 RT가 grace(10초) 안에 다시 오면 동시 요청으로 보고 AT만 재발급,
+//!   grace 밖이면 탈취로 보고 세션 전체를 폐기한다.
+
+mod bootstrap;
+mod extract;
+mod password;
+mod service;
+mod token;
+
+use serde::{Deserialize, Serialize};
+
+pub use bootstrap::bootstrap_admin;
+pub use extract::{AdminAuth, AdminSession, ClientMeta, OwnerAuth};
+pub use password::{
+    MAX_PASSWORD_CHARS, MIN_CHARACTER_KINDS, MIN_PASSWORD_CHARS, normalize_login_id,
+    validate_login_id, validate_password,
+};
+pub use service::{
+    IssuedTokens, LOCK_DURATION_MINUTES, MAX_ACTIVE_SESSIONS, MAX_FAILED_LOGINS,
+    REFRESH_GRACE_SECONDS, change_password, login, logout, me, refresh,
+};
+pub use token::{
+    ADMIN_AUDIENCE, AdminClaims, decode_access_token, generate_refresh_token, hash_refresh_token,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AdminRole {
+    /// 계정 관리 + 카탈로그 편집
+    Owner,
+    /// 카탈로그 편집
+    Editor,
+}
+
+impl AdminRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Editor => "editor",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "owner" => Some(Self::Owner),
+            "editor" => Some(Self::Editor),
+            _ => None,
+        }
+    }
+}

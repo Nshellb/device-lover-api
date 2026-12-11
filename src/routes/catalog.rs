@@ -9,6 +9,7 @@ use sqlx::error::ErrorKind;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::admin_auth::AdminAuth;
 use crate::catalog::{
     MAX_COMPARISON_DEVICES, SCHEMA_VERSION, expand_search_synonyms, normalize_route_identifier,
     normalize_search_term, search_keys, spec_keys_are_valid, spec_keys_for_category,
@@ -360,6 +361,7 @@ pub(crate) async fn get_home(
     get,
     path = "/api/v1/admin/devices",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(
         ("q" = Option<String>, Query, description = "Device name or model number, up to 100 characters"),
         ("search_field" = Option<String>, Query, description = "name or model_number"),
@@ -370,6 +372,7 @@ pub(crate) async fn get_home(
         ("page_size" = Option<u32>, Query)
     ),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = DeviceListResponse),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 500, body = crate::error::ErrorEnvelope),
@@ -377,6 +380,7 @@ pub(crate) async fn get_home(
     )
 )]
 pub(crate) async fn list_admin_devices(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     RawQuery(raw_query): RawQuery,
 ) -> ApiResult<Json<DeviceListResponse>> {
@@ -469,13 +473,16 @@ pub(crate) async fn list_admin_devices(
     get,
     path = "/api/v1/admin/device-brands",
     tag = "admin",
+    security(("admin_bearer" = [])),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = [CatalogBrand]),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 503, body = crate::error::ErrorEnvelope)
     )
 )]
 pub(crate) async fn list_admin_device_brands(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     RawQuery(raw_query): RawQuery,
 ) -> ApiResult<Json<Vec<CatalogBrand>>> {
@@ -503,8 +510,10 @@ pub(crate) async fn list_admin_device_brands(
     post,
     path = "/api/v1/devices",
     tag = "admin",
+    security(("admin_bearer" = [])),
     request_body = DeviceWriteRequest,
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 201, body = DeviceDetail),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 409, body = crate::error::ErrorEnvelope),
@@ -513,6 +522,7 @@ pub(crate) async fn list_admin_device_brands(
     )
 )]
 pub(crate) async fn create_device(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Json(payload): Json<DeviceWriteRequest>,
 ) -> ApiResult<(StatusCode, Json<DeviceDetail>)> {
@@ -563,8 +573,10 @@ pub(crate) async fn create_device(
     get,
     path = "/api/v1/devices/by-id/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = DeviceDetail),
         (status = 404, body = crate::error::ErrorEnvelope),
         (status = 500, body = crate::error::ErrorEnvelope),
@@ -572,6 +584,7 @@ pub(crate) async fn create_device(
     )
 )]
 pub(crate) async fn get_admin_device(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<DeviceDetail>> {
@@ -585,8 +598,10 @@ pub(crate) async fn get_admin_device(
     get,
     path = "/api/v1/devices/by-slug/{slug}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("slug" = String, Path)),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = DeviceDetail),
         (status = 404, body = crate::error::ErrorEnvelope),
         (status = 500, body = crate::error::ErrorEnvelope),
@@ -594,6 +609,7 @@ pub(crate) async fn get_admin_device(
     )
 )]
 pub(crate) async fn get_admin_device_by_slug(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<DeviceDetail>> {
@@ -615,9 +631,11 @@ pub(crate) async fn get_admin_device_by_slug(
     put,
     path = "/api/v1/devices/by-id/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     request_body = DeviceWriteRequest,
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = DeviceDetail),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 404, body = crate::error::ErrorEnvelope),
@@ -627,6 +645,7 @@ pub(crate) async fn get_admin_device_by_slug(
     )
 )]
 pub(crate) async fn update_device(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Json(payload): Json<DeviceWriteRequest>,

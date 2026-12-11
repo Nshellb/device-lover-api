@@ -18,7 +18,6 @@ use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const FO_JWT_SECRET: &str = "test-jwt-secret";
 const ADMIN_JWT_SECRET: &str = "test-admin-jwt-secret-at-least-32-bytes";
 const PASSWORD: &str = "admin12345";
 
@@ -32,7 +31,6 @@ async fn connected_test_app() -> Option<(Router, PgPool)> {
         host: [0, 0, 0, 0].into(),
         port: 0,
         database_url: database_url.clone(),
-        jwt_secret: FO_JWT_SECRET.to_owned(),
         admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
     };
     let pool = PgPoolOptions::new()
@@ -393,13 +391,29 @@ async fn session_limit_revokes_oldest() {
 }
 
 #[tokio::test]
-async fn fo_token_and_missing_token_are_rejected() {
+async fn foreign_or_missing_token_is_rejected() {
     let Some((app, _pool)) = connected_test_app().await else {
         return;
     };
-    let fo_token = device_lover_api::auth::encode_token(Uuid::new_v4(), FO_JWT_SECRET).unwrap();
+    let (foreign_token, _) = device_lover_api::admin_auth::encode_access_token(
+        "another-secret-that-is-at-least-32-bytes",
+        chrono::Duration::minutes(15),
+        chrono::Utc::now(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        device_lover_api::admin_auth::AdminRole::Owner,
+        false,
+    )
+    .unwrap();
 
-    let response = send(&app, Method::GET, "/api/v1/admin/me", Some(&fo_token), None).await;
+    let response = send(
+        &app,
+        Method::GET,
+        "/api/v1/admin/me",
+        Some(&foreign_token),
+        None,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let response = send(&app, Method::GET, "/api/v1/admin/me", None, None).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);

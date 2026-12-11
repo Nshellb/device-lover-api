@@ -5,6 +5,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use sqlx::FromRow;
 
+use crate::admin_auth::AdminAuth;
 use crate::dto::{RouteMissCreateRequest, RouteMissSummary, RouteMissSummaryResponse};
 use crate::error::{ApiResult, AppError};
 use crate::state::AppState;
@@ -72,17 +73,20 @@ pub(crate) async fn record_route_miss(
     get,
     path = "/api/v1/admin/route-misses",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(
         ("days" = Option<u16>, Query, description = "1–365; defaults to 30"),
         ("limit" = Option<u16>, Query, description = "1–100; defaults to 50")
     ),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = RouteMissSummaryResponse),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 503, body = crate::error::ErrorEnvelope)
     )
 )]
 pub(crate) async fn list_route_miss_summaries(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     RawQuery(raw_query): RawQuery,
 ) -> ApiResult<Json<RouteMissSummaryResponse>> {

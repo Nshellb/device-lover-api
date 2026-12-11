@@ -2,12 +2,6 @@
 #[openapi(
     paths(
         crate::routes::health::health,
-        crate::routes::users::create_user,
-        crate::routes::users::list_users,
-        crate::routes::users::get_user,
-        crate::routes::users::update_user,
-        crate::routes::users::delete_user,
-        crate::routes::auth::login,
         crate::routes::admin_auth::login,
         crate::routes::admin_auth::refresh,
         crate::routes::admin_auth::logout,
@@ -52,11 +46,6 @@
     ),
     components(schemas(
         crate::routes::health::HealthResponse,
-        crate::dto::CreateUserRequest,
-        crate::dto::UpdateUserRequest,
-        crate::dto::UserResponse,
-        crate::dto::LoginRequest,
-        crate::dto::TokenResponse,
         crate::dto::AdminLoginRequest,
         crate::dto::AdminRefreshRequest,
         crate::dto::AdminChangePasswordRequest,
@@ -110,12 +99,10 @@
     )),
     tags(
         (name = "health", description = "Service health"),
-        (name = "users", description = "User management"),
-        (name = "auth", description = "Authentication"),
         (name = "admin-auth", description = "BO admin authentication (access token 15m, rotating refresh token)"),
         (name = "catalog", description = "Public device catalog"),
         (name = "analytics", description = "Privacy-limited product analytics collection"),
-        (name = "admin", description = "Unauthenticated admin write API — no auth gate yet, add one before any real deployment"),
+        (name = "admin", description = "BO admin API — requires an admin access token (admin_bearer)"),
     ),
     modifiers(&AdminBearerScheme)
 )]

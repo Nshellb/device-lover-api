@@ -4,6 +4,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use uuid::Uuid;
 
+use crate::admin_auth::AdminAuth;
 use crate::dto::{AdminSoftwareVersion, SoftwareVersionInput};
 use crate::error::{ApiResult, AppError};
 use crate::extract::AppJson;
@@ -32,13 +33,16 @@ pub fn router() -> Router<AppState> {
     get,
     path = "/api/v1/software-versions",
     tag = "admin",
+    security(("admin_bearer" = [])),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = [AdminSoftwareVersion]),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 503, body = crate::error::ErrorEnvelope)
     )
 )]
 pub(crate) async fn list_software_versions(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     RawQuery(raw_query): RawQuery,
 ) -> ApiResult<Json<Vec<AdminSoftwareVersion>>> {
@@ -60,8 +64,10 @@ pub(crate) async fn list_software_versions(
     post,
     path = "/api/v1/software-versions",
     tag = "admin",
+    security(("admin_bearer" = [])),
     request_body = SoftwareVersionInput,
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 201, body = AdminSoftwareVersion),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 409, body = crate::error::ErrorEnvelope),
@@ -69,6 +75,7 @@ pub(crate) async fn list_software_versions(
     )
 )]
 pub(crate) async fn create_software_version(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     AppJson(payload): AppJson<SoftwareVersionInput>,
 ) -> ApiResult<(StatusCode, Json<AdminSoftwareVersion>)> {
@@ -92,14 +99,17 @@ pub(crate) async fn create_software_version(
     get,
     path = "/api/v1/software-versions/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = AdminSoftwareVersion),
         (status = 404, body = crate::error::ErrorEnvelope),
         (status = 503, body = crate::error::ErrorEnvelope)
     )
 )]
 pub(crate) async fn get_software_version(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<AdminSoftwareVersion>> {
@@ -117,9 +127,11 @@ pub(crate) async fn get_software_version(
     put,
     path = "/api/v1/software-versions/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     request_body = SoftwareVersionInput,
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = AdminSoftwareVersion),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 404, body = crate::error::ErrorEnvelope),
@@ -128,6 +140,7 @@ pub(crate) async fn get_software_version(
     )
 )]
 pub(crate) async fn update_software_version(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     AppJson(payload): AppJson<SoftwareVersionInput>,
@@ -155,14 +168,17 @@ pub(crate) async fn update_software_version(
     delete,
     path = "/api/v1/software-versions/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 204, description = "Software version deleted"),
         (status = 404, body = crate::error::ErrorEnvelope),
         (status = 503, body = crate::error::ErrorEnvelope)
     )
 )]
 pub(crate) async fn delete_software_version(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {

@@ -26,8 +26,7 @@ services:
       PORT: "4040"
       DATABASE_URL: postgres://device_lover:device_lover@db:5432/device_lover
       # Dev-only secret; override it for any real deployment.
-      JWT_SECRET: dev-only-change-me-in-production
-      # BO 관리자 토큰 서명 키. 32바이트 이상, JWT_SECRET과 달라야 한다.
+      # BO 관리자 토큰 서명 키. 32바이트 이상.
       ADMIN_JWT_SECRET: dev-only-admin-secret-change-me-in-production
       # 최초 owner 계정. 관리자가 한 명도 없을 때만 생성된다(값은 셸 또는 .env에서).
       ADMIN_BOOTSTRAP_LOGIN_ID: ${ADMIN_BOOTSTRAP_LOGIN_ID:-}

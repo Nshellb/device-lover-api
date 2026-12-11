@@ -24,7 +24,8 @@ pub use service::{
     REFRESH_GRACE_SECONDS, change_password, login, logout, me, refresh,
 };
 pub use token::{
-    ADMIN_AUDIENCE, AdminClaims, decode_access_token, generate_refresh_token, hash_refresh_token,
+    ADMIN_AUDIENCE, AdminClaims, decode_access_token, encode_access_token, generate_refresh_token,
+    hash_refresh_token,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]

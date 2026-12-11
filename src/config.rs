@@ -8,14 +8,12 @@ pub struct Settings {
     pub host: IpAddr,
     pub port: u16,
     pub database_url: String,
-    pub jwt_secret: String,
     pub admin: AdminAuthSettings,
 }
 
 /// BO 관리자 인증 설정. 수명은 env로 조정하고, 나머지 정책은 코드 상수로 둔다.
 #[derive(Clone, Debug)]
 pub struct AdminAuthSettings {
-    /// FO용 `JWT_SECRET`과 반드시 달라야 한다(FO 토큰으로 admin API 접근 차단).
     pub jwt_secret: String,
     pub access_token_ttl: Duration,
     pub refresh_idle_ttl: Duration,
@@ -56,14 +54,11 @@ impl AdminAuthSettings {
         }
     }
 
-    fn load(fo_jwt_secret: &str) -> Result<Self, ConfigError> {
+    fn load() -> Result<Self, ConfigError> {
         let jwt_secret =
             std::env::var("ADMIN_JWT_SECRET").map_err(|_| ConfigError::AdminJwtSecretNotSet)?;
         if jwt_secret.len() < Self::MIN_SECRET_BYTES {
             return Err(ConfigError::AdminJwtSecretTooShort(Self::MIN_SECRET_BYTES));
-        }
-        if jwt_secret == fo_jwt_secret {
-            return Err(ConfigError::AdminJwtSecretReused);
         }
 
         let mut settings = Self::new(jwt_secret);
@@ -117,14 +112,10 @@ pub enum ConfigError {
     InvalidPort(#[from] ParseIntError),
     #[error("DATABASE_URL not set")]
     DatabaseUrlNotSet,
-    #[error("JWT_SECRET not set")]
-    JwtSecretNotSet,
     #[error("ADMIN_JWT_SECRET not set")]
     AdminJwtSecretNotSet,
     #[error("ADMIN_JWT_SECRET must be at least {0} bytes")]
     AdminJwtSecretTooShort(usize),
-    #[error("ADMIN_JWT_SECRET must differ from JWT_SECRET")]
-    AdminJwtSecretReused,
     #[error("{0} must be a positive integer")]
     InvalidPositiveNumber(&'static str),
     #[error("ADMIN_BOOTSTRAP_LOGIN_ID and ADMIN_BOOTSTRAP_PASSWORD must be set together")]
@@ -135,8 +126,7 @@ impl Settings {
     pub fn load() -> Result<Self, ConfigError> {
         let database_url =
             std::env::var("DATABASE_URL").map_err(|_| ConfigError::DatabaseUrlNotSet)?;
-        let jwt_secret = std::env::var("JWT_SECRET").map_err(|_| ConfigError::JwtSecretNotSet)?;
-        let admin = AdminAuthSettings::load(&jwt_secret)?;
+        let admin = AdminAuthSettings::load()?;
 
         let host = match std::env::var("HOST") {
             Ok(value) => value.parse()?,
@@ -152,7 +142,6 @@ impl Settings {
             host,
             port,
             database_url,
-            jwt_secret,
             admin,
         })
     }

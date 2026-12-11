@@ -4,10 +4,9 @@ use chrono::{DateTime, Duration, Utc};
 use sqlx::{Executor, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::token::encode_access_token;
 use super::{
-    AdminRole, AdminSession, ClientMeta, generate_refresh_token, hash_refresh_token,
-    normalize_login_id, validate_password,
+    AdminRole, AdminSession, ClientMeta, encode_access_token, generate_refresh_token,
+    hash_refresh_token, normalize_login_id, validate_password,
 };
 use crate::auth::{hash_password, verify_password};
 use crate::config::AdminAuthSettings;

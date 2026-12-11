@@ -24,7 +24,7 @@ pub struct AdminClaims {
     pub exp: i64,
 }
 
-pub(crate) fn encode_access_token(
+pub fn encode_access_token(
     secret: &str,
     ttl: Duration,
     now: DateTime<Utc>,

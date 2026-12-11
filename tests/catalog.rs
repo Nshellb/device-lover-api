@@ -20,7 +20,6 @@ fn test_app(database_url: &str) -> Result<(Router, PgPool), sqlx::Error> {
         host: [0, 0, 0, 0].into(),
         port: 0,
         database_url: database_url.to_owned(),
-        jwt_secret: "test-jwt-secret".to_owned(),
         admin: device_lover_api::config::AdminAuthSettings::new(
             "test-admin-jwt-secret-at-least-32-bytes".to_owned(),
         ),
@@ -32,9 +31,32 @@ fn test_app(database_url: &str) -> Result<(Router, PgPool), sqlx::Error> {
     Ok((build_app(state, Duration::from_secs(5)), pool))
 }
 
+const ADMIN_JWT_SECRET: &str = "test-admin-jwt-secret-at-least-32-bytes";
+
+// 관리자 API는 AT만 검증하므로(세션 DB 조회 없음) 테스트용 AT를 직접 만든다.
+fn admin_bearer() -> String {
+    let (token, _) = device_lover_api::admin_auth::encode_access_token(
+        ADMIN_JWT_SECRET,
+        chrono::Duration::minutes(15),
+        chrono::Utc::now(),
+        uuid::Uuid::new_v4(),
+        uuid::Uuid::new_v4(),
+        device_lover_api::admin_auth::AdminRole::Editor,
+        false,
+    )
+    .unwrap();
+    format!("Bearer {token}")
+}
+
 async fn get(app: &Router, uri: &str) -> Response {
     app.clone()
-        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header(axum::http::header::AUTHORIZATION, admin_bearer())
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap()
 }

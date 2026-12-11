@@ -4,6 +4,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use uuid::Uuid;
 
+use crate::admin_auth::AdminAuth;
 use crate::dto::{AdminWirelessTechnology, WirelessTechnologyInput};
 use crate::error::{ApiResult, AppError};
 use crate::extract::AppJson;
@@ -32,13 +33,16 @@ pub fn router() -> Router<AppState> {
     get,
     path = "/api/v1/wireless-technologies",
     tag = "admin",
+    security(("admin_bearer" = [])),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = [AdminWirelessTechnology]),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 503, body = crate::error::ErrorEnvelope)
     )
 )]
 pub(crate) async fn list_wireless_technologies(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     RawQuery(raw_query): RawQuery,
 ) -> ApiResult<Json<Vec<AdminWirelessTechnology>>> {
@@ -65,8 +69,10 @@ pub(crate) async fn list_wireless_technologies(
     post,
     path = "/api/v1/wireless-technologies",
     tag = "admin",
+    security(("admin_bearer" = [])),
     request_body = WirelessTechnologyInput,
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 201, body = AdminWirelessTechnology),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 409, body = crate::error::ErrorEnvelope),
@@ -74,6 +80,7 @@ pub(crate) async fn list_wireless_technologies(
     )
 )]
 pub(crate) async fn create_wireless_technology(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     AppJson(payload): AppJson<WirelessTechnologyInput>,
 ) -> ApiResult<(StatusCode, Json<AdminWirelessTechnology>)> {
@@ -100,14 +107,17 @@ pub(crate) async fn create_wireless_technology(
     get,
     path = "/api/v1/wireless-technologies/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = AdminWirelessTechnology),
         (status = 404, body = crate::error::ErrorEnvelope),
         (status = 503, body = crate::error::ErrorEnvelope)
     )
 )]
 pub(crate) async fn get_wireless_technology(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<AdminWirelessTechnology>> {
@@ -125,9 +135,11 @@ pub(crate) async fn get_wireless_technology(
     put,
     path = "/api/v1/wireless-technologies/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     request_body = WirelessTechnologyInput,
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = AdminWirelessTechnology),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 404, body = crate::error::ErrorEnvelope),
@@ -136,6 +148,7 @@ pub(crate) async fn get_wireless_technology(
     )
 )]
 pub(crate) async fn update_wireless_technology(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     AppJson(payload): AppJson<WirelessTechnologyInput>,
@@ -163,14 +176,17 @@ pub(crate) async fn update_wireless_technology(
     delete,
     path = "/api/v1/wireless-technologies/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 204, description = "Wireless technology deleted"),
         (status = 404, body = crate::error::ErrorEnvelope),
         (status = 503, body = crate::error::ErrorEnvelope)
     )
 )]
 pub(crate) async fn delete_wireless_technology(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {

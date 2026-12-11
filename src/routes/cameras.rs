@@ -8,6 +8,7 @@ use sqlx::{Postgres, Transaction};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
+use crate::admin_auth::AdminAuth;
 use crate::catalog::{
     MAX_COMPARISON_DEVICES, SCHEMA_VERSION, expand_search_synonyms, normalize_route_identifier,
 };
@@ -73,6 +74,7 @@ pub(crate) async fn list_cameras(
     get,
     path = "/api/v1/admin/cameras",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(
         ("q" = Option<String>, Query, description = "Model or brand search, up to 100 characters"),
         ("series" = Option<String>, Query, description = "Camera series/product line label (free text, exact match)"),
@@ -80,6 +82,7 @@ pub(crate) async fn list_cameras(
         ("page_size" = Option<u32>, Query, description = "1–100; defaults to 30")
     ),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = CameraListResponse),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 500, body = crate::error::ErrorEnvelope),
@@ -87,6 +90,7 @@ pub(crate) async fn list_cameras(
     )
 )]
 pub(crate) async fn list_admin_cameras(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     RawQuery(raw_query): RawQuery,
 ) -> ApiResult<Json<CameraListResponse>> {
@@ -223,8 +227,10 @@ pub(crate) async fn compare_cameras(
     post,
     path = "/api/v1/cameras",
     tag = "admin",
+    security(("admin_bearer" = [])),
     request_body = CameraWriteRequest,
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 201, body = CameraResponse),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 409, body = crate::error::ErrorEnvelope),
@@ -233,6 +239,7 @@ pub(crate) async fn compare_cameras(
     )
 )]
 pub(crate) async fn create_camera(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     AppJson(payload): AppJson<CameraWriteRequest>,
 ) -> ApiResult<(StatusCode, Json<CameraResponse>)> {
@@ -281,8 +288,10 @@ pub(crate) async fn create_camera(
     get,
     path = "/api/v1/cameras/by-id/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = CameraResponse),
         (status = 404, body = crate::error::ErrorEnvelope),
         (status = 500, body = crate::error::ErrorEnvelope),
@@ -290,6 +299,7 @@ pub(crate) async fn create_camera(
     )
 )]
 pub(crate) async fn get_admin_camera_by_id(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<CameraResponse>> {
@@ -303,9 +313,11 @@ pub(crate) async fn get_admin_camera_by_id(
     put,
     path = "/api/v1/cameras/by-id/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     request_body = CameraWriteRequest,
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = CameraResponse),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 404, body = crate::error::ErrorEnvelope),
@@ -315,6 +327,7 @@ pub(crate) async fn get_admin_camera_by_id(
     )
 )]
 pub(crate) async fn update_camera(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     AppJson(payload): AppJson<CameraWriteRequest>,

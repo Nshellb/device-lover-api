@@ -1,6 +1,6 @@
 # device-lover-api
 
-Rust/Axum + PostgreSQL 기반 API. health, users, auth와 공개 기기 카탈로그 조회 API를 제공한다.
+Rust/Axum + PostgreSQL 기반 API. health, 공개 기기 카탈로그 조회 API와 BO 관리자 API를 제공한다.
 
 ## Docker로 실행
 
@@ -34,7 +34,6 @@ PostgreSQL 16을 먼저 실행하고 `device_lover` 데이터베이스와 사용
 
 ```bash
 export DATABASE_URL='postgres://device_lover:device_lover@127.0.0.1:5432/device_lover'
-export JWT_SECRET='local-dev-secret-change-me'
 export ADMIN_JWT_SECRET='local-dev-admin-secret-change-me-32b'
 export HOST='127.0.0.1'
 export PORT='4040'
@@ -81,11 +80,11 @@ FO의 잘못된 기기 경로는 `POST /api/v1/route-misses`로 수집해 `route
 
 ## BO 관리자 인증
 
-BO 계정은 FO 회원(`users`)과 별도인 `admin_users`를 쓴다. API는 `/api/v1/admin/auth/*`, `/api/v1/admin/me`이며 Swagger의 `admin-auth` 태그에서 확인한다.
+BO 계정은 `admin_users`를 쓴다(FO 회원 기능은 아직 없다. `users` 테이블만 남아 있다). API는 `/api/v1/admin/auth/*`, `/api/v1/admin/me`이며 Swagger의 `admin-auth` 태그에서 확인한다.
 
 | 환경변수 | 필수 | 기본값 | 설명 |
 |---|---|---|---|
-| `ADMIN_JWT_SECRET` | ✅ | - | AT 서명 키. 32바이트 이상, `JWT_SECRET`과 달라야 함 |
+| `ADMIN_JWT_SECRET` | ✅ | - | AT 서명 키. 32바이트 이상 |
 | `ADMIN_AT_TTL_MIN` | | 15 | AT 수명(분) |
 | `ADMIN_RT_IDLE_MIN` | | 120 | RT 무활동 만료(분). refresh할 때마다 연장 |
 | `ADMIN_RT_ABSOLUTE_HOURS` | | 12 | RT 절대 만료(시간). 로그인 시점 기준, 연장 안 됨 |

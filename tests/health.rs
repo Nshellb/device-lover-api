@@ -17,7 +17,6 @@ fn test_app(database_url: &str) -> Result<(axum::Router, PgPool), sqlx::Error> {
         host: [0, 0, 0, 0].into(),
         port: 0,
         database_url: database_url.to_owned(),
-        jwt_secret: "test-jwt-secret".to_owned(),
         admin: device_lover_api::config::AdminAuthSettings::new(
             "test-admin-jwt-secret-at-least-32-bytes".to_owned(),
         ),

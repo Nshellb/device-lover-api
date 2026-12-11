@@ -4,6 +4,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use uuid::Uuid;
 
+use crate::admin_auth::AdminAuth;
 use crate::dto::{AdminBrand, BrandInput};
 use crate::error::{ApiResult, AppError};
 use crate::extract::AppJson;
@@ -24,13 +25,16 @@ pub fn router() -> Router<AppState> {
     get,
     path = "/api/v1/brands",
     tag = "admin",
+    security(("admin_bearer" = [])),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = [AdminBrand]),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 503, body = crate::error::ErrorEnvelope)
     )
 )]
 pub(crate) async fn list_brands(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     RawQuery(raw_query): RawQuery,
 ) -> ApiResult<Json<Vec<AdminBrand>>> {
@@ -50,8 +54,10 @@ pub(crate) async fn list_brands(
     post,
     path = "/api/v1/brands",
     tag = "admin",
+    security(("admin_bearer" = [])),
     request_body = BrandInput,
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 201, body = AdminBrand),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 409, body = crate::error::ErrorEnvelope),
@@ -60,6 +66,7 @@ pub(crate) async fn list_brands(
     )
 )]
 pub(crate) async fn create_brand(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     AppJson(payload): AppJson<BrandInput>,
 ) -> ApiResult<(StatusCode, Json<AdminBrand>)> {
@@ -79,8 +86,10 @@ pub(crate) async fn create_brand(
     get,
     path = "/api/v1/brands/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = AdminBrand),
         (status = 404, body = crate::error::ErrorEnvelope),
         (status = 500, body = crate::error::ErrorEnvelope),
@@ -88,6 +97,7 @@ pub(crate) async fn create_brand(
     )
 )]
 pub(crate) async fn get_brand(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<AdminBrand>> {
@@ -103,9 +113,11 @@ pub(crate) async fn get_brand(
     put,
     path = "/api/v1/brands/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     request_body = BrandInput,
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 200, body = AdminBrand),
         (status = 400, body = crate::error::ErrorEnvelope),
         (status = 404, body = crate::error::ErrorEnvelope),
@@ -115,6 +127,7 @@ pub(crate) async fn get_brand(
     )
 )]
 pub(crate) async fn update_brand(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     AppJson(payload): AppJson<BrandInput>,
@@ -137,8 +150,10 @@ pub(crate) async fn update_brand(
     delete,
     path = "/api/v1/brands/{id}",
     tag = "admin",
+    security(("admin_bearer" = [])),
     params(("id" = Uuid, Path)),
     responses(
+        (status = 401, description = "Admin access token required", body = crate::error::ErrorEnvelope),
         (status = 204, description = "Brand deleted"),
         (status = 400, description = "Brand is still referenced by a device or camera", body = crate::error::ErrorEnvelope),
         (status = 404, body = crate::error::ErrorEnvelope),
@@ -146,6 +161,7 @@ pub(crate) async fn update_brand(
     )
 )]
 pub(crate) async fn delete_brand(
+    _auth: AdminAuth,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {

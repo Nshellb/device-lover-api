@@ -1,12 +1,23 @@
-FROM rust:1-bookworm AS builder
+# Rust 버전은 CI(.github/workflows/ci.yml)와 같이 올린다.
+FROM rust:1.98-bookworm AS builder
 
 WORKDIR /app
 
+# 의존성만 먼저 빌드해 층으로 남긴다. Cargo.toml·Cargo.lock이 그대로면 소스만 바뀐 빌드는
+# 이 층을 다시 써서 의존성을 컴파일하지 않는다. --locked: Cargo.lock과 다르면 실패.
 COPY Cargo.toml Cargo.lock ./
+RUN mkdir src \
+    && echo 'fn main() {}' > src/main.rs \
+    && touch src/lib.rs \
+    && cargo build --release --locked \
+    && rm -rf src
+
 COPY src ./src
 COPY migrations ./migrations
 
-RUN cargo build --release
+# 위 빈 소스보다 새 파일로 표시해 이 크레이트만 다시 빌드하게 한다.
+RUN touch src/main.rs src/lib.rs \
+    && cargo build --release --locked
 
 FROM debian:bookworm-slim AS runtime
 

@@ -12,11 +12,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    init_logging();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("admin-recover") {
@@ -31,7 +27,10 @@ async fn main() {
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let settings = Settings::load()?;
-    let pool = PgPoolOptions::new().connect(&settings.database_url).await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(device_lover_api::config::database_max_connections()?)
+        .connect(&settings.database_url)
+        .await?;
 
     device_lover_api::migrator().run(&pool).await?;
     bootstrap_admin(&pool, &settings.admin).await?;
@@ -114,6 +113,22 @@ async fn admin_recover(args: &[String]) -> i32 {
         Err(error) => {
             eprintln!("복구하지 못했습니다: {error}");
             1
+        }
+    }
+}
+
+/// `LOG_FORMAT=json`이면 한 줄에 JSON 하나로 남긴다(로그 수집기가 필드로 검색·알림하게).
+/// 기본은 사람이 읽는 text.
+fn init_logging() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    let format = std::env::var("LOG_FORMAT").unwrap_or_default();
+    match format.trim() {
+        "json" => builder.json().flatten_event(true).init(),
+        "" | "text" => builder.init(),
+        other => {
+            builder.init();
+            tracing::warn!(value = other, "LOG_FORMAT must be text or json; using text");
         }
     }
 }

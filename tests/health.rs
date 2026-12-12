@@ -93,3 +93,25 @@ async fn unknown_route_returns_json_404() {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["error"]["code"], "not_found");
 }
+
+#[tokio::test]
+async fn livez_returns_ok_without_touching_the_database() {
+    // 닿지 않는 DB 주소로도 200이어야 한다(liveness는 DB 장애로 재시작을 부르지 않는다).
+    let (app, _) = test_app(UNUSED_DATABASE_URL).unwrap();
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/livez")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["status"], "ok");
+}

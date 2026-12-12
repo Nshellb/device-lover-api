@@ -49,6 +49,8 @@ Docker 이미지는 release 빌드다. 아래 "필수"가 비면 시작하지 �
 | `RATE_LIMIT_MODE` | | 처음엔 비움(`log`). 며칠 본 뒤 `enforce` |
 | `ADMIN_BOOTSTRAP_LOGIN_ID` / `ADMIN_BOOTSTRAP_PASSWORD` | 첫 배포만 | 관리자가 한 명도 없을 때 최초 owner 생성. 만든 뒤 지운다 |
 | `RUST_LOG` | | 기본 `info` |
+| `LOG_FORMAT` | | `text`(기본) 또는 `json`. 운영은 `json`으로 두고 로그 수집기에서 검색·알림을 건다(아래 "운영하면서") |
+| `DATABASE_MAX_CONNECTIONS` | | 인스턴스당 DB 연결 수, 기본 10. DB 연결 한도 ÷ (인스턴스 수 × 2)보다 작게 둔다(롤링 중에는 구·새 인스턴스가 함께 뜬다) |
 
 운영에 **넣지 않는** 값: `ADMIN_COOKIE_SECURE`(기본 true), `API_DOCS_ENABLED`(기본 닫힘), `ADMIN_DEV_TOKEN`(release에서 무시). 잘못 넣으면 시작 로그에 경고가 나온다.
 
@@ -63,6 +65,7 @@ Docker 이미지는 release 빌드다. 아래 "필수"가 비면 시작하지 �
 | `API_BASE_URL` | 실행 | API 내부 주소. 예 `http://api:4040`. 빌드는 API를 부르지 않는다(첫 화면도 요청 때 렌더링) |
 | `INTERNAL_API_KEY` | 실행 | API와 같은 값 |
 | `NEXT_DEPLOYMENT_ID` | 빌드 | 배포마다 다른 값(예: git 커밋 해시). 아래 "무중단 배포" |
+| `PORT` | 실행 | 기본 4000. 플랫폼이 주는 값을 그대로 쓴다 |
 
 ## BO 환경변수
 
@@ -74,11 +77,21 @@ Docker 이미지는 release 빌드다. 아래 "필수"가 비면 시작하지 �
 | `INTERNAL_API_KEY` | 실행 | API와 같은 값 |
 | `BO_PUBLIC_URL` | 실행 | `https://bo.example.com` (사용자가 여는 BO 주소, `ADMIN_ALLOWED_ORIGINS`와 같은 출처). 아래 설명 |
 | `NEXT_DEPLOYMENT_ID` | 빌드 | FO와 같음 |
+| `PORT` | 실행 | 기본 4020 |
 
 - `NEXT_PUBLIC_*`는 빌드할 때 값이 고정된다. 값을 바꾸면 **다시 빌드**해야 한다.
 - `next build`는 빌드 값이, `next start`는 실행 값이 없으면 바로 실패한다. 로컬에서 운영 빌드만 확인할 때는 `SKIP_DEPLOY_ENV_CHECK=1`.
 - `NEXT_DEPLOYMENT_ID`는 없어도 빌드되지만 경고가 나온다.
 - `BO_PUBLIC_URL`: 로그인 토큰(15분)이 끝난 뒤 화면을 이동하면 BO가 브라우저를 API refresh로 보내고, API는 쿠키를 갱신한 뒤 `return_to` 주소로 돌려보낸다. `next start`는 프록시가 넘긴 `Host`를 무시하고 요청 주소를 `localhost:<포트>`로 알기 때문에, 돌아올 주소는 이 값으로 만든다. API는 `return_to`가 `ADMIN_ALLOWED_ORIGINS` 아래가 아니면 400을 준다.
+
+## 빌드·CI
+
+- 세 저장소 모두 main에 push할 때마다 GitHub Actions(`.github/workflows/ci.yml`)가 돈다.
+  - API: `cargo fmt --check`, PostgreSQL 16을 띄운 `cargo test`. DB가 필요한 테스트가 건너뛰어지면 실패로 본다.
+  - FO·BO: `pnpm lint`, `pnpm build`(공개 주소는 예시 값. 빌드는 API를 부르지 않는다).
+- 버전 고정: Rust는 Dockerfile의 `rust:1.98-bookworm`과 CI의 `dtolnay/rust-toolchain@1.98`, Node는 FO·BO의 `.nvmrc`(24). 올릴 때 함께 바꾼다.
+- API 이미지는 의존성을 따로 층으로 빌드한다. `Cargo.toml`·`Cargo.lock`이 그대로면 소스만 다시 컴파일한다. `--locked`라서 `Cargo.lock`이 `Cargo.toml`과 맞지 않으면 빌드가 실패한다(로컬에서 `cargo check` 후 `Cargo.lock`까지 커밋).
+- FO·BO의 배포 형태(Docker 이미지·플랫폼)는 아직 정하지 않았다. 지금은 `pnpm build` 뒤 `pnpm start`로 띄운다(포트는 `PORT`).
 
 ## 클라이언트 IP
 
@@ -132,9 +145,10 @@ Docker 이미지는 release 빌드다. 아래 "필수"가 비면 시작하지 �
 
 ### 업데이트 배포
 
-1. DB 백업(또는 스냅샷)을 뜬다.
-2. API·BO·FO를 **각자, 순서 상관없이** 배포한다. 아래 "호환 규칙"을 지킨 변경이면 어느 쪽이 먼저 바뀌어도 동작한다.
-3. 규칙을 지킬 수 없는 변경(예: 새 BO가 있어야만 쓸 수 있는 강제 정책)은 릴리스를 둘로 나눈다. 먼저 클라이언트 지원을 배포하고, 다음 릴리스에서 API가 강제한다.
+1. 배포할 커밋의 CI(각 저장소 GitHub Actions)가 통과했는지 본다.
+2. DB 백업(또는 스냅샷)을 뜬다.
+3. API·BO·FO를 **각자, 순서 상관없이** 배포한다. 아래 "호환 규칙"을 지킨 변경이면 어느 쪽이 먼저 바뀌어도 동작한다.
+4. 규칙을 지킬 수 없는 변경(예: 새 BO가 있어야만 쓸 수 있는 강제 정책)은 릴리스를 둘로 나눈다. 먼저 클라이언트 지원을 배포하고, 다음 릴리스에서 API가 강제한다.
 
 ### 되돌리기
 
@@ -162,7 +176,8 @@ API·BO·FO를 순서 없이, 끊김 없이 배포하기 위한 약속이다. �
 서비스마다 "새 인스턴스를 띄우고 준비되면 옛 인스턴스를 내리는" 방식(롤링·블루그린)으로 배포한다. 배포 플랫폼 기능으로 하고, 앱이 지켜야 할 것은 아래와 같다.
 
 **API**
-- 준비 확인(readiness)은 `GET /health`. DB 연결까지 확인한다.
+- 준비 확인(readiness, 트래픽을 보낼지)은 `GET /health`. DB 연결까지 확인한다.
+- 살아 있는지 확인(liveness, 재시작할지)은 `GET /livez`. DB를 보지 않는다. `/health`를 liveness로 쓰면 DB가 잠깐 끊길 때 모든 인스턴스가 재시작을 반복한다.
 - 종료 신호(SIGTERM)를 받으면 새 연결을 받지 않고 처리 중인 요청을 마친 뒤 내려간다. 플랫폼의 종료 유예 시간을 요청 타임아웃(30초)보다 길게 둔다.
 - 새 인스턴스 여러 개가 동시에 떠도 마이그레이션은 DB 잠금으로 한 번만 적용된다.
 - 로그인 세션은 DB에 있고 JWT 비밀값이 같으므로 배포해도 로그아웃되지 않는다.
@@ -199,7 +214,7 @@ API·BO·FO를 순서 없이, 끊김 없이 배포하기 위한 약속이다. �
 ## 네트워크·노출
 
 - API 공개 경로는 FO 공개 조회와 BO 관리자 API뿐이다. Swagger(`/swagger-ui`)는 release 빌드에서 404.
-- `/health`는 매번 DB를 조회한다. 로드밸런서 헬스체크에 쓰고, 외부 공개는 막는 걸 권한다.
+- `/health`는 매번 DB를 조회한다. 로드밸런서 헬스체크에 쓰고, 외부 공개는 막는 걸 권한다. `/livez`는 DB를 보지 않아 공개돼도 부담이 없다.
 - DB 포트는 인터넷에 열지 않는다. API만 접속하게 한다.
 - BO는 가능하면 사무실 IP 허용 목록이나 VPN 뒤에 둔다(선택).
 - `docker-compose.yml`은 로컬 개발용이다. 운영에 그대로 쓰지 않는다(개발용 비밀값·http 쿠키·Swagger 열림).
@@ -212,6 +227,7 @@ FO=https://www.example.com
 BO=https://bo.example.com
 
 curl -s $API/health                                   # {"status":"ok","database":"ok"}
+curl -s $API/livez                                    # {"status":"ok"}
 curl -s -o /dev/null -w "%{http_code}\n" $API/swagger-ui      # 404
 curl -s -o /dev/null -w "%{http_code}\n" $FO/test/logo        # 404
 curl -sI $FO | grep -i x-powered-by                            # 출력 없음
@@ -233,4 +249,23 @@ curl -s -o /dev/null -w "%{http_code}\n" \
 
 1. **요청 수 제한 켜기:** 처음 며칠은 `RATE_LIMIT_MODE=log`로 두고 `rate limit exceeded` 로그에 정상 사용자가 걸리는지 본다. 괜찮으면 `enforce`로 바꾼다([요청 수 제한](rate-limiting.md)).
 2. **CDN·WAF:** 붙이면 API의 `s-maxage` 캐시가 실제로 효과를 내고, 봇 차단도 맡길 수 있다([캐싱](caching.md)). FO 홈 HTML은 요청 때 렌더링이라 CDN이 캐시하지 않는다. 홈까지 CDN에 맡기려면 [캐싱](caching.md) 4절에 적은 대로 빌드 때 미리 만들게 되돌린다(그러면 FO 빌드에 API가 필요하다).
-3. **백업:** DB 자동 백업과 복원 연습. 관리자 계정·OTP·로그인 기록이 모두 DB에 있다.
+3. **백업과 복원 연습:** 카탈로그, 관리자 계정·OTP, 로그인 기록이 모두 DB에 있다.
+   - 관리형 DB의 자동 백업(시점 복구)을 켠다. 없으면 매일 `pg_dump`를 DB와 다른 곳에 보관한다.
+   - 분기마다 한 번 새 DB에 복원해 본다. 복원이 끝까지 되고 기기 수·마지막 마이그레이션이 운영과 같으면 된다.
+
+     ```bash
+     pg_dump --format=custom --no-owner --no-privileges -d "$DATABASE_URL" -f device-lover-$(date +%F).dump
+     # 빈 새 DB(RESTORE_URL)에
+     pg_restore --no-owner --no-privileges --single-transaction -d "$RESTORE_URL" device-lover-<날짜>.dump
+     psql "$RESTORE_URL" -c "SELECT count(*) FROM device_models" -c "SELECT max(version) FROM _sqlx_migrations"
+     ```
+
+   - 복원한 DB의 OTP는 같은 `ADMIN_OTP_ENCRYPTION_KEY`가 있어야 풀린다. 비밀값도 DB와 따로 보관돼 있는지 함께 확인한다.
+4. **기기 이미지 추가:** 이미지 파일은 FO 저장소 `public/asset`에 있고, DB에는 `/asset/<파일명>` 경로만 들어간다.
+   - 추가: 파일을 FO에 커밋 → FO 배포 → BO에서 기기 이미지 주소 입력. 순서를 바꾸면 FO 배포 전까지 이미지가 깨진다.
+   - 삭제: BO에서 주소를 먼저 바꾸고, 그다음 FO에서 파일을 지운다.
+   - 외부 이미지(https)는 FO·BO `next.config.ts`의 `images.remotePatterns`에 있는 경로만 쓸 수 있다(삼성·애플 공식 이미지).
+5. **로그와 알림:** 에러 추적 서비스는 아직 없다. API는 `LOG_FORMAT=json`으로 두고, 호스팅의 로그 기능에서 다음에 알림을 건다.
+   - `"level":"ERROR"`: 처리 중 오류(500), 시작 실패(`application failed`)
+   - `rate limit exceeded`: 요청 수 제한에 걸린 요청(`log` 모드에서 한도를 맞출 때)
+   - FO·BO는 Next 서버 로그(stdout)의 오류를 같은 방식으로 본다.

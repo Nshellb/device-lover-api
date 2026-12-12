@@ -260,6 +260,15 @@ impl AdminAuthSettings {
     }
 }
 
+/// 인스턴스 하나가 여는 DB 연결 수 상한. `DATABASE_MAX_CONNECTIONS`(기본 10).
+/// DB의 연결 한도(관리형 DB 작은 등급은 25~100)를 인스턴스 수로 나눈 값보다 작게 둔다
+/// (롤링 배포 중에는 구·새 인스턴스가 함께 떠 있다).
+pub fn database_max_connections() -> Result<u32, ConfigError> {
+    const DEFAULT: i64 = 10;
+    let value = positive_env("DATABASE_MAX_CONNECTIONS", DEFAULT)?;
+    u32::try_from(value).map_err(|_| ConfigError::InvalidPositiveNumber("DATABASE_MAX_CONNECTIONS"))
+}
+
 fn positive_env(name: &'static str, default: i64) -> Result<i64, ConfigError> {
     match std::env::var(name) {
         Ok(value) => match value.trim().parse::<i64>() {

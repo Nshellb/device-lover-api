@@ -20,7 +20,7 @@ chrono = { version = "0.4", features = ["serde"] }
 jsonwebtoken = "9"
 sha2 = "0.10"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["trace", "timeout", "cors"] }
 thiserror = "2"

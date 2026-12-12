@@ -2,6 +2,7 @@
 #[openapi(
     paths(
         crate::routes::health::health,
+        crate::routes::health::livez,
         crate::routes::admin_auth::login,
         crate::routes::admin_auth::refresh,
         crate::routes::admin_auth::refresh_redirect,
@@ -55,6 +56,7 @@
     ),
     components(schemas(
         crate::routes::health::HealthResponse,
+        crate::routes::health::LivenessResponse,
         crate::dto::AdminLoginRequest,
         crate::dto::AdminChangePasswordRequest,
         crate::dto::AdminOtpSetupResponse,

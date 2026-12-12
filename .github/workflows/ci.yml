@@ -1,0 +1,50 @@
+# main에 직접 push하는 흐름이라, push 뒤에 깨진 것을 바로 알리는 것이 목적이다.
+# 배포는 이 검사가 통과한 커밋으로 한다(docs/deployment.md "업데이트 배포").
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: device_lover
+          POSTGRES_USER: device_lover
+          POSTGRES_PASSWORD: device_lover
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U device_lover -d device_lover"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://device_lover:device_lover@localhost:5432/device_lover
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      # Dockerfile의 rust 이미지와 같은 버전
+      - uses: dtolnay/rust-toolchain@1.98
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --check
+      - name: Test
+        shell: bash
+        run: cargo test --locked -- --nocapture 2>&1 | tee test.log
+      # DB가 필요한 테스트는 DB에 닿지 못하면 통과로 건너뛴다. CI에서는 DB가 있으므로 건너뛰면 실패.
+      - name: No skipped database tests
+        shell: bash
+        run: |
+          if grep -n "^skipping" test.log; then
+            echo "::error::DB가 필요한 테스트가 건너뛰어졌습니다(위 줄 참고)"
+            exit 1
+          fi

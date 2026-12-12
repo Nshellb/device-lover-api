@@ -84,7 +84,13 @@ FO의 잘못된 기기 경로는 `POST /api/v1/route-misses`로 수집해 `route
 - [캐싱 정책(API·FO·BO 계층별 값과 수정 반영 시간)](docs/caching.md)
 - [요청 수 제한 정책(그룹별 한도, 운영 전환 절차)](docs/rate-limiting.md)
 
-현재 구현된 계약은 `/api-docs/openapi.json`, Swagger UI는 `/swagger-ui`에서 확인한다. 카탈로그 설계와 seed 준비 사항은 [설계 문서](docs/catalog-design.md)에서 확인한다.
+현재 구현된 계약은 `/api-docs/openapi.json`, Swagger UI는 `/swagger-ui`에서 확인한다. 관리자 API 목록이 드러나므로 release 빌드(Docker 포함)에서는 기본으로 닫혀 404다. `API_DOCS_ENABLED=true`로 연다(docker-compose는 로컬용으로 열어 둠). 카탈로그 설계와 seed 준비 사항은 [설계 문서](docs/catalog-design.md)에서 확인한다.
+
+## API 문서 공개
+
+| 환경변수 | 필수 | 기본값 | 설명 |
+|---|---|---|---|
+| `API_DOCS_ENABLED` | | 개발 빌드 `true`, release 빌드 `false` | `/swagger-ui`, `/api-docs/openapi.json`을 열지. 운영에서는 비워 둔다 |
 
 ## 클라이언트 IP·요청 수 제한
 

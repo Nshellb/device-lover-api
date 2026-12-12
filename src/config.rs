@@ -16,6 +16,9 @@ pub struct Settings {
     pub admin_origins: Vec<String>,
     /// 클라이언트 IP·내부 호출·요청 수 제한 설정.
     pub traffic: TrafficSettings,
+    /// Swagger UI(`/swagger-ui`)와 OpenAPI 문서(`/api-docs/openapi.json`)를 열지. `API_DOCS_ENABLED`.
+    /// 관리자 API 전체 목록이 드러나므로 release 빌드에서는 기본으로 닫는다(개발 빌드는 기본 열림).
+    pub api_docs: bool,
 }
 
 /// 요청을 보낸 쪽을 가리는 설정. 로그인 시도 제한·접속기록·감사 기록·요청 수 제한이 함께 쓴다.
@@ -291,6 +294,12 @@ impl Settings {
             public_origins: origins_env("CORS_ALLOWED_ORIGINS")?,
             admin_origins: origins_env("ADMIN_ALLOWED_ORIGINS")?,
             traffic: TrafficSettings::load()?,
+            api_docs: match non_empty_env("API_DOCS_ENABLED").as_deref() {
+                None => cfg!(debug_assertions),
+                Some("true") => true,
+                Some("false") => false,
+                Some(_) => return Err(ConfigError::InvalidBool("API_DOCS_ENABLED")),
+            },
         })
     }
 

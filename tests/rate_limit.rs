@@ -29,6 +29,7 @@ fn test_app(mode: RateLimitMode) -> axum::Router {
         admin: AdminAuthSettings::new("test-admin-jwt-secret-at-least-32-bytes".to_owned()),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        api_docs: false,
         traffic: TrafficSettings::default()
             .with_client_ip_header("x-real-ip")
             .with_internal_api_key(INTERNAL_KEY)

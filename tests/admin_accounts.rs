@@ -35,6 +35,7 @@ async fn connected_test_app() -> Option<(Router, PgPool)> {
         admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        api_docs: false,
         traffic: device_lover_api::config::TrafficSettings::default()
             .with_client_ip_header("x-real-ip"),
     };
@@ -162,6 +163,7 @@ fn app_for(database_url: &str, pool: PgPool) -> Router {
         admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        api_docs: false,
         traffic: device_lover_api::config::TrafficSettings::default()
             .with_client_ip_header("x-real-ip"),
     };

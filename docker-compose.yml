@@ -40,6 +40,8 @@ services:
       RATE_LIMIT_MODE: ${RATE_LIMIT_MODE:-log}
       # FO·BO 서버의 서버 렌더링 요청을 제한에서 뺄 공유 키(32바이트 이상). 셸 또는 .env에서.
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      # release 빌드는 Swagger를 기본으로 닫는다. 로컬 compose에서는 연다.
+      API_DOCS_ENABLED: ${API_DOCS_ENABLED:-true}
     ports:
       - "4040:4040"
 

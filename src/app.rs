@@ -22,11 +22,15 @@ pub fn build_app(state: AppState, request_timeout: Duration) -> Router {
         &state.settings.admin_origins,
     );
     let rate_limit = middleware::from_fn_with_state(state.clone(), rate_limit::limit_requests);
-    routes::router()
-        .merge(
+    let mut router = routes::router();
+    // 닫혀 있으면 두 경로 모두 다른 없는 경로처럼 404
+    if state.settings.api_docs {
+        router = router.merge(
             SwaggerUi::new("/swagger-ui")
                 .url("/api-docs/openapi.json", crate::openapi::ApiDoc::openapi()),
-        )
+        );
+    }
+    router
         .fallback(fallback)
         .layer(
             ServiceBuilder::new()

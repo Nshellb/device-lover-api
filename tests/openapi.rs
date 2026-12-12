@@ -12,7 +12,10 @@ use tower::ServiceExt;
 
 const UNUSED_DATABASE_URL: &str = "postgres://postgres:postgres@127.0.0.1/device_lover_test";
 
-fn test_app(database_url: &str) -> Result<(axum::Router, PgPool), sqlx::Error> {
+fn test_app_with_docs(
+    database_url: &str,
+    api_docs: bool,
+) -> Result<(axum::Router, PgPool), sqlx::Error> {
     let settings = Settings {
         host: [0, 0, 0, 0].into(),
         port: 0,
@@ -22,6 +25,7 @@ fn test_app(database_url: &str) -> Result<(axum::Router, PgPool), sqlx::Error> {
         ),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        api_docs,
         traffic: device_lover_api::config::TrafficSettings::default(),
     };
     let pool = PgPoolOptions::new()
@@ -29,6 +33,24 @@ fn test_app(database_url: &str) -> Result<(axum::Router, PgPool), sqlx::Error> {
         .connect_lazy(database_url)?;
     let state = AppState::new(settings, pool.clone());
     Ok((build_app(state, Duration::from_secs(5)), pool))
+}
+
+fn test_app(database_url: &str) -> Result<(axum::Router, PgPool), sqlx::Error> {
+    test_app_with_docs(database_url, true)
+}
+
+#[tokio::test]
+async fn api_docs_are_not_served_when_disabled() {
+    let (app, _) = test_app_with_docs(UNUSED_DATABASE_URL, false).unwrap();
+
+    for uri in ["/api-docs/openapi.json", "/swagger-ui", "/swagger-ui/"] {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
 }
 
 #[tokio::test]

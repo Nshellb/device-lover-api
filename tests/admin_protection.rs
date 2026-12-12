@@ -28,6 +28,7 @@ fn app_with(database_url: &str) -> (Router, PgPool) {
         admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        api_docs: false,
         traffic: device_lover_api::config::TrafficSettings::default(),
     };
     let pool = PgPoolOptions::new()

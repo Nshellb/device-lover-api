@@ -27,6 +27,7 @@ fn test_app(database_url: &str) -> Result<(Router, PgPool), sqlx::Error> {
         ),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        api_docs: false,
         traffic: device_lover_api::config::TrafficSettings::default(),
     };
     let pool = PgPoolOptions::new()

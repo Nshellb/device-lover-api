@@ -39,6 +39,7 @@ async fn connected_app() -> Option<(Router, PgPool)> {
         admin,
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        api_docs: false,
         traffic: device_lover_api::config::TrafficSettings::default()
             .with_client_ip_header("x-real-ip"),
     };

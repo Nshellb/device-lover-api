@@ -36,6 +36,7 @@ async fn connected_test_app() -> Option<(Router, PgPool)> {
         admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        api_docs: false,
         traffic: device_lover_api::config::TrafficSettings::default()
             .with_client_ip_header("x-real-ip"),
     };
@@ -731,6 +732,7 @@ async fn dev_login_needs_the_dev_token() {
         admin,
         public_origins: Vec::new(),
         admin_origins: vec![support::TEST_ORIGIN.to_owned()],
+        api_docs: false,
         traffic: device_lover_api::config::TrafficSettings::default(),
     };
     let app = build_app(

@@ -6,6 +6,7 @@ use tokio::sync::RwLock;
 
 use crate::config::Settings;
 use crate::dto::PopularDevicesResponse;
+use crate::rate_limit::RateLimiter;
 
 pub(crate) type PopularDevicesCache = Arc<RwLock<Option<CachedPopularDevices>>>;
 
@@ -19,6 +20,7 @@ pub struct AppState {
     pub settings: Arc<Settings>,
     pub db: PgPool,
     pub(crate) popular_devices_cache: PopularDevicesCache,
+    pub(crate) rate_limiter: Arc<RateLimiter>,
 }
 
 impl AppState {
@@ -27,6 +29,7 @@ impl AppState {
             settings: Arc::new(settings),
             db,
             popular_devices_cache: Arc::new(RwLock::new(None)),
+            rate_limiter: Arc::new(RateLimiter::default()),
         }
     }
 }

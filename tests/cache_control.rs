@@ -21,6 +21,7 @@ fn test_app(database_url: &str) -> (axum::Router, PgPool) {
         admin: AdminAuthSettings::new("test-admin-jwt-secret-at-least-32-bytes".to_owned()),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        traffic: device_lover_api::config::TrafficSettings::default(),
     };
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(1))

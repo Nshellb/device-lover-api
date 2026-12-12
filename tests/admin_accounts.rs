@@ -32,10 +32,11 @@ async fn connected_test_app() -> Option<(Router, PgPool)> {
         host: [0, 0, 0, 0].into(),
         port: 0,
         database_url: database_url.clone(),
-        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned())
-            .with_client_ip_header("x-real-ip"),
+        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        traffic: device_lover_api::config::TrafficSettings::default()
+            .with_client_ip_header("x-real-ip"),
     };
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(1))
@@ -158,10 +159,11 @@ fn app_for(database_url: &str, pool: PgPool) -> Router {
         host: [0, 0, 0, 0].into(),
         port: 0,
         database_url: database_url.to_owned(),
-        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned())
-            .with_client_ip_header("x-real-ip"),
+        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        traffic: device_lover_api::config::TrafficSettings::default()
+            .with_client_ip_header("x-real-ip"),
     };
     build_app(AppState::new(settings, pool), Duration::from_secs(5))
 }

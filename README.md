@@ -82,8 +82,17 @@ FO의 잘못된 기기 경로는 `POST /api/v1/route-misses`로 수집해 `route
 - [PostgreSQL DDL 초안](docs/catalog-schema.sql)
 - [OpenAPI 3.1 계약 초안](docs/catalog-openapi.yaml)
 - [캐싱 정책(API·FO·BO 계층별 값과 수정 반영 시간)](docs/caching.md)
+- [요청 수 제한 정책(그룹별 한도, 운영 전환 절차)](docs/rate-limiting.md)
 
 현재 구현된 계약은 `/api-docs/openapi.json`, Swagger UI는 `/swagger-ui`에서 확인한다. 카탈로그 설계와 seed 준비 사항은 [설계 문서](docs/catalog-design.md)에서 확인한다.
+
+## 클라이언트 IP·요청 수 제한
+
+| 환경변수 | 필수 | 기본값 | 설명 |
+|---|---|---|---|
+| `CLIENT_IP_HEADER` | 운영 ✅ | - | 클라이언트 IP 헤더(예: `x-real-ip`). 앞단 프록시가 항상 덮어쓰는 헤더만 지정한다. 헤더가 없거나 IP 형식이 아니면 TCP 연결 주소를 쓴다. `X-Forwarded-For`는 보지 않는다. 로그인 시도 제한·접속기록·감사 기록·요청 수 제한이 함께 쓴다. 예전 이름 `ADMIN_CLIENT_IP_HEADER`도 읽는다(경고 로그) |
+| `INTERNAL_API_KEY` | 운영 ✅ | - | FO·BO 서버가 서버 렌더링 때 `X-Internal-Key`로 싣는 값. 맞으면 요청 수 제한에서 뺀다. 32바이트 이상, FO·BO 서버의 `INTERNAL_API_KEY`와 같은 값 |
+| `RATE_LIMIT_MODE` | | `log` | `off`·`log`(초과를 기록만)·`enforce`(429 + `Retry-After`). 그룹별 한도와 전환 절차는 [요청 수 제한 정책](docs/rate-limiting.md) |
 
 ## BO 관리자 인증
 
@@ -100,7 +109,6 @@ BO 계정은 `admin_users`를 쓴다(FO 회원 기능은 아직 없다. `users` 
 | `ADMIN_ALLOWED_ORIGINS` | ✅ | - | BO 출처(쉼표 구분). credentials CORS, 쿠키 인증 변경 요청의 Origin 확인(CSRF), refresh 후 돌아갈 주소 확인에 쓴다. FO 출처는 넣지 않는다 |
 | `ADMIN_COOKIE_DOMAIN` | 운영 ✅ | - | 세션 쿠키 Domain. BO 서버도 쿠키를 받아야 하므로 BO와 API를 모두 덮는 가장 좁은 도메인(예: BO `bo.example.com`, API `api.bo.example.com`이면 `bo.example.com`). FO 호스트까지 덮지 않게 한다. 없으면 host-only(로컬은 둘 다 `localhost`로 열면 공유된다) |
 | `ADMIN_COOKIE_SECURE` | | true | 세션 쿠키 Secure. http 로컬 개발에서만 `false` |
-| `ADMIN_CLIENT_IP_HEADER` | 운영 ✅ | - | 클라이언트 IP 헤더(예: `x-real-ip`). 앞단 프록시가 항상 덮어쓰는 헤더만 지정한다. 헤더가 없으면 TCP 연결 주소를 쓴다. `X-Forwarded-For`는 보지 않는다 |
 | `ADMIN_DEV_TOKEN` | | - | 개발 전용 고정 토큰. 디버그 빌드에서만 읽고 릴리스 빌드(Docker 포함)는 무시한다 |
 
 세션은 API가 직접 심는 httpOnly 쿠키 `bo_at`(AT)·`bo_rt`(RT)로 유지한다(SameSite=Lax, 토큰은 응답 본문에 없음). BO 브라우저는 `credentials: "include"`로 API를 직접 부르고, BO 서버는 `bo_at`를 Bearer로 실어 서버 렌더링용 조회를 한다.

@@ -72,8 +72,14 @@ mod tests {
     fn public_catalog_reads_are_cacheable() {
         let ok = StatusCode::OK;
         assert_eq!(policy(&Method::GET, Some("/api/v1/search"), ok), CATALOG);
-        assert_eq!(policy(&Method::HEAD, Some("/api/v1/devices/{identifier}"), ok), CATALOG);
-        assert_eq!(policy(&Method::GET, Some("/api/v1/popular-devices"), ok), POPULAR);
+        assert_eq!(
+            policy(&Method::HEAD, Some("/api/v1/devices/{identifier}"), ok),
+            CATALOG
+        );
+        assert_eq!(
+            policy(&Method::GET, Some("/api/v1/popular-devices"), ok),
+            POPULAR
+        );
     }
 
     #[test]
@@ -82,16 +88,30 @@ mod tests {
         // 같은 경로라도 변경 요청
         assert_eq!(policy(&Method::POST, Some("/api/v1/devices"), ok), NO_STORE);
         // 관리자 조회
-        assert_eq!(policy(&Method::GET, Some("/api/v1/admin/devices"), ok), NO_STORE);
-        assert_eq!(policy(&Method::GET, Some("/api/v1/devices/by-id/{id}"), ok), NO_STORE);
-        assert_eq!(policy(&Method::GET, Some("/api/v1/brands"), ok), NO_STORE);
-        // 공개 조회의 오류
         assert_eq!(
-            policy(&Method::GET, Some("/api/v1/search"), StatusCode::BAD_REQUEST),
+            policy(&Method::GET, Some("/api/v1/admin/devices"), ok),
             NO_STORE
         );
         assert_eq!(
-            policy(&Method::GET, Some("/api/v1/home"), StatusCode::SERVICE_UNAVAILABLE),
+            policy(&Method::GET, Some("/api/v1/devices/by-id/{id}"), ok),
+            NO_STORE
+        );
+        assert_eq!(policy(&Method::GET, Some("/api/v1/brands"), ok), NO_STORE);
+        // 공개 조회의 오류
+        assert_eq!(
+            policy(
+                &Method::GET,
+                Some("/api/v1/search"),
+                StatusCode::BAD_REQUEST
+            ),
+            NO_STORE
+        );
+        assert_eq!(
+            policy(
+                &Method::GET,
+                Some("/api/v1/home"),
+                StatusCode::SERVICE_UNAVAILABLE
+            ),
             NO_STORE
         );
         // 매칭되지 않은 경로(404 fallback)

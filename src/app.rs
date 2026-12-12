@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use axum::{Router, middleware};
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderValue, Method, StatusCode};
+use axum::{Router, middleware};
 use tower::ServiceBuilder;
 use tower_http::cors::{AllowCredentials, AllowOrigin, CorsLayer};
 use tower_http::timeout::TimeoutLayer;
@@ -12,6 +12,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::cache_control;
 use crate::error::fallback;
+use crate::rate_limit;
 use crate::routes;
 use crate::state::AppState;
 
@@ -20,6 +21,7 @@ pub fn build_app(state: AppState, request_timeout: Duration) -> Router {
         &state.settings.public_origins,
         &state.settings.admin_origins,
     );
+    let rate_limit = middleware::from_fn_with_state(state.clone(), rate_limit::limit_requests);
     routes::router()
         .merge(
             SwaggerUi::new("/swagger-ui")
@@ -32,6 +34,8 @@ pub fn build_app(state: AppState, request_timeout: Duration) -> Router {
                 .layer(cors)
                 // 타임아웃(408)을 포함한 모든 응답에 Cache-Control
                 .layer(middleware::from_fn(cache_control::set_cache_control))
+                // 429도 CORS·no-store가 붙도록 그 안쪽. 타임아웃보다 바깥이라 거절은 즉시.
+                .layer(rate_limit)
                 .layer(TimeoutLayer::with_status_code(
                     StatusCode::REQUEST_TIMEOUT,
                     request_timeout,
@@ -65,5 +69,7 @@ fn cors_layer(public_origins: &[String], admin_origins: &[String]) -> CorsLayer 
             Method::DELETE,
         ])
         .allow_headers([CONTENT_TYPE, AUTHORIZATION])
+        // 429를 받은 FO가 다시 시도할 시각을 읽을 수 있게
+        .expose_headers([RETRY_AFTER])
         .max_age(Duration::from_secs(600))
 }

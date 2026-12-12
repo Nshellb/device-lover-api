@@ -23,6 +23,9 @@ pub enum AppError {
     AccountLocked,
     #[error("too many login attempts")]
     TooManyAttempts,
+    /// 요청 수 제한(rate_limit). Retry-After는 미들웨어가 붙인다.
+    #[error("too many requests")]
+    RateLimited,
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
     #[error("internal error")]
@@ -84,6 +87,11 @@ impl IntoResponse for AppError {
                 StatusCode::TOO_MANY_REQUESTS,
                 "too_many_attempts",
                 "too many login attempts; try again later".to_string(),
+            ),
+            AppError::RateLimited => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "too many requests; try again later".to_string(),
             ),
             AppError::Database(error) => {
                 tracing::error!(error = ?error, "database request failed");

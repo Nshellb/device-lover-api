@@ -31,8 +31,7 @@ async fn connected_app() -> Option<(Router, PgPool)> {
         eprintln!("skipping login limit test: DATABASE_URL is not set");
         return None;
     };
-    let admin =
-        AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()).with_client_ip_header("x-real-ip");
+    let admin = AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned());
     let settings = Settings {
         host: [0, 0, 0, 0].into(),
         port: 0,
@@ -40,6 +39,8 @@ async fn connected_app() -> Option<(Router, PgPool)> {
         admin,
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        traffic: device_lover_api::config::TrafficSettings::default()
+            .with_client_ip_header("x-real-ip"),
     };
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(1))

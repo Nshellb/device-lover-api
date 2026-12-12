@@ -33,10 +33,11 @@ async fn connected_test_app() -> Option<(Router, PgPool)> {
         host: [0, 0, 0, 0].into(),
         port: 0,
         database_url: database_url.clone(),
-        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned())
-            .with_client_ip_header("x-real-ip"),
+        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        traffic: device_lover_api::config::TrafficSettings::default()
+            .with_client_ip_header("x-real-ip"),
     };
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(1))
@@ -561,8 +562,7 @@ async fn bootstrap_creates_owner_only_when_no_admin_exists() {
     let Some((_app, pool)) = connected_test_app().await else {
         return;
     };
-    let mut settings =
-        AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()).with_client_ip_header("x-real-ip");
+    let mut settings = AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned());
     let login_id = unique_login_id();
     settings.bootstrap = Some(BootstrapAdmin {
         login_id: login_id.clone(),
@@ -731,6 +731,7 @@ async fn dev_login_needs_the_dev_token() {
         admin,
         public_origins: Vec::new(),
         admin_origins: vec![support::TEST_ORIGIN.to_owned()],
+        traffic: device_lover_api::config::TrafficSettings::default(),
     };
     let app = build_app(
         AppState::new(settings, pool.clone()),

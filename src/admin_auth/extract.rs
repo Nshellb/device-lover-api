@@ -1,13 +1,13 @@
 use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
 
-use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::extract::FromRequestParts;
 use axum::http::header::{AUTHORIZATION, USER_AGENT};
 use axum::http::request::Parts;
 use uuid::Uuid;
 
 use super::cookie::{ACCESS_TOKEN_COOKIE, read_cookie, require_allowed_origin};
 use super::{AdminRole, decode_access_token};
+use crate::client_ip::client_ip;
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -113,8 +113,7 @@ impl FromRequestParts<AppState> for OwnerAuth {
 }
 
 /// 요청한 클라이언트 정보. 접속기록과 로그인 시도 제한(IP별)에 쓴다.
-/// IP는 `ADMIN_CLIENT_IP_HEADER`(앞단 프록시가 덮어쓰는 헤더), 없으면 TCP 연결 주소.
-/// 브라우저가 넣을 수 있는 `X-Forwarded-For`는 보지 않는다.
+/// IP 규칙은 crate::client_ip(`CLIENT_IP_HEADER`, 없으면 TCP 연결 주소).
 #[derive(Clone, Debug, Default)]
 pub struct ClientMeta {
     pub ip: Option<String>,
@@ -137,21 +136,12 @@ impl FromRequestParts<AppState> for ClientMeta {
                 .filter(|value| !value.is_empty())
         };
 
-        // 헤더 값이 IP 형식이 아니면 버린다(집계 키가 오염되지 않게). 없으면 연결 주소.
-        let ip = state
-            .settings
-            .admin
-            .client_ip_header
-            .as_deref()
-            .and_then(header)
-            .and_then(|value| value.parse::<IpAddr>().ok())
-            .or_else(|| {
-                parts
-                    .extensions
-                    .get::<ConnectInfo<SocketAddr>>()
-                    .map(|ConnectInfo(addr)| addr.ip())
-            })
-            .map(|ip| ip.to_string());
+        let ip = client_ip(
+            &parts.headers,
+            &parts.extensions,
+            state.settings.traffic.client_ip_header.as_deref(),
+        )
+        .map(|ip| ip.to_string());
         let user_agent =
             header(USER_AGENT.as_str()).map(|value| truncate(value, MAX_USER_AGENT_CHARS));
 

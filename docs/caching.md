@@ -115,4 +115,4 @@ BO에서 사양을 고친 뒤 FO에 보이기까지의 최악값이다. 보통�
   - BO가 브라우저에서 공개 조회 경로를 부르게 되면 CDN 캐시를 받을 수 있다. 지금 BO 조회는 모두 관리자 경로라 `no-store`다.
 - **FO 페이지 HTML의 CDN 캐시:** Next는 정적 재생성(ISR) 페이지의 `stale-while-revalidate`를 `expireTime`(기본 1년)으로 계산한다. FO 앞에 직접 CDN을 둔다면 `next.config`의 `expireTime`을 짧게 정한다.
 - **`stale-if-error`:** API·DB 장애 때 CDN이 저장된 응답을 주게 하는 지시. CDN을 정한 뒤 지원 여부를 보고 추가한다.
-- **요청 수 제한:** 별도 작업. 앞단 프록시 뒤에서 실제 클라이언트 IP를 읽는 설정이 먼저 필요하다.
+- **요청 수 제한:** [요청 수 제한 정책](rate-limiting.md). 캐시가 응답한 요청은 API에 오지 않으므로 API의 제한은 캐시를 비껴가는 요청(새 검색어·쿼리 파라미터, 수집 POST)에 걸린다.

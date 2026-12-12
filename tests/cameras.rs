@@ -29,6 +29,7 @@ fn test_app(database_url: &str) -> (Router, PgPool) {
         ),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
+        traffic: device_lover_api::config::TrafficSettings::default(),
     };
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(1))

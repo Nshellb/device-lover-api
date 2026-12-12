@@ -14,6 +14,99 @@ pub struct Settings {
     /// BO 출처. credentials CORS, 쿠키 인증 변경 요청의 Origin 확인(CSRF), refresh 후 돌아갈
     /// 주소 확인에 쓴다. FO와 나눠 FO의 XSS가 관리자 세션으로 이어지지 않게 한다. `ADMIN_ALLOWED_ORIGINS`.
     pub admin_origins: Vec<String>,
+    /// 클라이언트 IP·내부 호출·요청 수 제한 설정.
+    pub traffic: TrafficSettings,
+}
+
+/// 요청을 보낸 쪽을 가리는 설정. 로그인 시도 제한·접속기록·감사 기록·요청 수 제한이 함께 쓴다.
+/// Debug는 내부 키를 가린다(아래 수동 구현).
+#[derive(Clone, Default)]
+pub struct TrafficSettings {
+    /// 클라이언트 IP를 담은 헤더(예: 앞단 프록시가 덮어쓰는 `x-real-ip`). `CLIENT_IP_HEADER`.
+    /// 앞단 프록시가 이 헤더를 항상 덮어쓸 때만 설정한다. 없으면 TCP 연결 주소를 쓴다.
+    pub client_ip_header: Option<String>,
+    /// FO·BO 서버가 서버 렌더링 때 `X-Internal-Key`로 싣는 공유 비밀값. `INTERNAL_API_KEY`.
+    /// 맞으면 요청 수 제한에서 뺀다(서버 렌더링은 FO 서버 IP 하나로 모이므로).
+    pub internal_api_key: Option<String>,
+    /// `RATE_LIMIT_MODE`. 기본 `log`(한도 초과를 기록만 하고 막지 않음).
+    pub rate_limit_mode: RateLimitMode,
+}
+
+impl std::fmt::Debug for TrafficSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrafficSettings")
+            .field("client_ip_header", &self.client_ip_header)
+            .field(
+                "internal_api_key",
+                &self.internal_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("rate_limit_mode", &self.rate_limit_mode)
+            .finish()
+    }
+}
+
+/// 요청 수 제한 동작. 운영에서는 `log`로 한도를 맞춘 뒤 `enforce`로 바꾼다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RateLimitMode {
+    Off,
+    #[default]
+    Log,
+    Enforce,
+}
+
+impl TrafficSettings {
+    const MIN_INTERNAL_KEY_BYTES: usize = 32;
+
+    /// 테스트용: 클라이언트 IP 헤더를 믿도록 한다.
+    pub fn with_client_ip_header(mut self, header: &str) -> Self {
+        self.client_ip_header = Some(header.to_ascii_lowercase());
+        self
+    }
+
+    /// 테스트용
+    pub fn with_internal_api_key(mut self, key: &str) -> Self {
+        self.internal_api_key = Some(key.to_owned());
+        self
+    }
+
+    /// 테스트용
+    pub fn with_rate_limit_mode(mut self, mode: RateLimitMode) -> Self {
+        self.rate_limit_mode = mode;
+        self
+    }
+
+    fn load() -> Result<Self, ConfigError> {
+        let client_ip_header = non_empty_env("CLIENT_IP_HEADER").or_else(|| {
+            let legacy = non_empty_env("ADMIN_CLIENT_IP_HEADER");
+            if legacy.is_some() {
+                tracing::warn!("ADMIN_CLIENT_IP_HEADER is deprecated; use CLIENT_IP_HEADER");
+            }
+            legacy
+        });
+
+        let internal_api_key = non_empty_env("INTERNAL_API_KEY");
+        if internal_api_key
+            .as_ref()
+            .is_some_and(|key| key.len() < Self::MIN_INTERNAL_KEY_BYTES)
+        {
+            return Err(ConfigError::InternalApiKeyTooShort(
+                Self::MIN_INTERNAL_KEY_BYTES,
+            ));
+        }
+
+        let rate_limit_mode = match non_empty_env("RATE_LIMIT_MODE").as_deref() {
+            None | Some("log") => RateLimitMode::Log,
+            Some("off") => RateLimitMode::Off,
+            Some("enforce") => RateLimitMode::Enforce,
+            Some(_) => return Err(ConfigError::InvalidRateLimitMode),
+        };
+
+        Ok(Self {
+            client_ip_header: client_ip_header.map(|header| header.to_ascii_lowercase()),
+            internal_api_key,
+            rate_limit_mode,
+        })
+    }
 }
 
 /// BO 관리자 인증 설정. 수명은 env로 조정하고, 나머지 정책은 코드 상수로 둔다.
@@ -31,9 +124,6 @@ pub struct AdminAuthSettings {
     pub cookie_domain: Option<String>,
     /// 세션 쿠키 Secure 속성. 기본 true, http 로컬 개발에서만 `ADMIN_COOKIE_SECURE=false`.
     pub cookie_secure: bool,
-    /// 클라이언트 IP를 담은 헤더(예: 앞단 프록시가 덮어쓰는 `x-real-ip`). 로그인 시도 제한·접속기록에 쓴다.
-    /// 앞단 프록시가 이 헤더를 항상 덮어쓸 때만 설정한다. 없으면 TCP 연결 주소를 쓴다.
-    pub client_ip_header: Option<String>,
     /// 개발 전용 고정 토큰(`ADMIN_DEV_TOKEN`). 디버그 빌드에서만 읽고, 릴리스 빌드에서는 항상 None.
     /// `POST /api/v1/admin/auth/dev-login`에 Bearer로 실으면 비밀번호 없이 세션을 연다.
     pub dev_token: Option<String>,
@@ -49,7 +139,6 @@ impl std::fmt::Debug for AdminAuthSettings {
             .field("bootstrap", &self.bootstrap)
             .field("cookie_domain", &self.cookie_domain)
             .field("cookie_secure", &self.cookie_secure)
-            .field("client_ip_header", &self.client_ip_header)
             .field("dev_token", &self.dev_token.as_ref().map(|_| "<redacted>"))
             .finish()
     }
@@ -86,15 +175,8 @@ impl AdminAuthSettings {
             bootstrap: None,
             cookie_domain: None,
             cookie_secure: true,
-            client_ip_header: None,
             dev_token: None,
         }
-    }
-
-    /// 테스트용: 클라이언트 IP 헤더를 믿도록 한다.
-    pub fn with_client_ip_header(mut self, header: &str) -> Self {
-        self.client_ip_header = Some(header.to_ascii_lowercase());
-        self
     }
 
     fn load() -> Result<Self, ConfigError> {
@@ -132,8 +214,6 @@ impl AdminAuthSettings {
             Some("false") => false,
             Some(_) => return Err(ConfigError::InvalidBool("ADMIN_COOKIE_SECURE")),
         };
-        settings.client_ip_header =
-            non_empty_env("ADMIN_CLIENT_IP_HEADER").map(|header| header.to_ascii_lowercase());
         if cfg!(debug_assertions) {
             settings.dev_token = non_empty_env("ADMIN_DEV_TOKEN");
         } else if non_empty_env("ADMIN_DEV_TOKEN").is_some() {
@@ -181,6 +261,10 @@ pub enum ConfigError {
     InvalidBool(&'static str),
     #[error("{0} has an invalid origin: {1}")]
     InvalidOrigin(&'static str, String),
+    #[error("INTERNAL_API_KEY must be at least {0} bytes")]
+    InternalApiKeyTooShort(usize),
+    #[error("RATE_LIMIT_MODE must be off, log, or enforce")]
+    InvalidRateLimitMode,
 }
 
 impl Settings {
@@ -206,6 +290,7 @@ impl Settings {
             admin,
             public_origins: origins_env("CORS_ALLOWED_ORIGINS")?,
             admin_origins: origins_env("ADMIN_ALLOWED_ORIGINS")?,
+            traffic: TrafficSettings::load()?,
         })
     }
 

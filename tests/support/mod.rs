@@ -99,3 +99,32 @@ pub fn random_ip() -> String {
     let bytes = *Uuid::new_v4().as_bytes();
     format!("10.{}.{}.{}", bytes[0], bytes[1], bytes[2])
 }
+
+/// BO 브라우저가 싣는 Origin. 각 테스트 앱의 `admin_origins`와 같다.
+#[allow(dead_code)]
+pub const TEST_ORIGIN: &str = "http://bo.test";
+
+/// 응답의 Set-Cookie에서 값을 꺼낸다(삭제 쿠키는 빈 문자열).
+#[allow(dead_code)]
+pub fn set_cookie(response: &axum::response::Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get_all(axum::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(|value| value.split(';').next()?.split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value.to_owned())
+}
+
+/// refresh·logout 요청: RT 쿠키와 허용된 Origin을 싣는다.
+#[allow(dead_code)]
+pub fn session_request(path: &str, refresh_token: &str) -> axum::http::Request<axum::body::Body> {
+    axum::http::Request::builder()
+        .method(axum::http::Method::POST)
+        .uri(path)
+        .header(axum::http::header::ORIGIN, TEST_ORIGIN)
+        .header(axum::http::header::COOKIE, format!("bo_rt={refresh_token}"))
+        .body(axum::body::Body::empty())
+        .unwrap()
+}

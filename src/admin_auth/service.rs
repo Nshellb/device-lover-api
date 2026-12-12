@@ -75,12 +75,6 @@ pub async fn login(
     password: &str,
     meta: &ClientMeta,
 ) -> Result<IssuedTokens, AppError> {
-    // 비밀값이 설정된 환경에서는 BO를 거친 요청만 받는다. API를 직접 불러 IP를 위조하거나
-    // 제한을 우회하는 걸 막는다.
-    if state.settings.admin.proxy_secret.is_some() && !meta.via_proxy {
-        return Err(AppError::Forbidden);
-    }
-
     let login_id = normalize_login_id(login_id);
     if is_throttled(&state.db, &login_id, meta).await? {
         record_event(&state.db, None, &login_id, LoginEvent::LoginThrottled, meta).await?;
@@ -147,6 +141,34 @@ pub async fn login(
         return Err(AppError::Unauthorized);
     }
 
+    start_session(state, &user, &login_id, meta, now).await
+}
+
+/// 개발 전용(디버그 빌드 + `ADMIN_DEV_TOKEN`): 비밀번호 없이 활성 계정의 세션을 연다.
+/// 호출 측(routes::admin_auth::dev_login)이 토큰을 확인한다.
+pub async fn dev_login(
+    state: &AppState,
+    login_id: &str,
+    meta: &ClientMeta,
+) -> Result<IssuedTokens, AppError> {
+    let login_id = normalize_login_id(login_id);
+    let user = sqlx::query_as::<_, AdminUserRow>(
+        "SELECT * FROM admin_users WHERE login_id = $1 AND status = 'active'",
+    )
+    .bind(&login_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    start_session(state, &user, &login_id, meta, Utc::now()).await
+}
+
+async fn start_session(
+    state: &AppState,
+    user: &AdminUserRow,
+    login_id: &str,
+    meta: &ClientMeta,
+    now: DateTime<Utc>,
+) -> Result<IssuedTokens, AppError> {
     let role = parse_role(&user.role)?;
     let settings = &state.settings.admin;
     let mut tx = state.db.begin().await?;
@@ -167,7 +189,7 @@ pub async fn login(
     record_event(
         &mut *tx,
         Some(user.id),
-        &login_id,
+        login_id,
         LoginEvent::LoginSuccess,
         meta,
     )

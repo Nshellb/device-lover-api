@@ -32,7 +32,10 @@ async fn connected_test_app() -> Option<(Router, PgPool)> {
         host: [0, 0, 0, 0].into(),
         port: 0,
         database_url: database_url.clone(),
-        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
+        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned())
+            .with_client_ip_header("x-real-ip"),
+        public_origins: Vec::new(),
+        admin_origins: vec!["http://bo.test".to_owned()],
     };
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(1))
@@ -79,7 +82,7 @@ async fn send(
     let mut request = Request::builder()
         .method(method)
         .uri(uri)
-        .header("x-forwarded-for", support::random_ip());
+        .header("x-real-ip", support::random_ip());
     if let Some(token) = token {
         request = request.header(AUTHORIZATION, format!("Bearer {token}"));
     }
@@ -96,9 +99,18 @@ async fn send(
         .unwrap()
 }
 
+/// 로그인·refresh 응답의 토큰은 쿠키로만 온다. 기존 단언을 그대로 쓰도록 쿠키 값을
+/// `accessToken`·`refreshToken`(새 RT가 없으면 null)으로 본문에 붙여 돌려준다.
 async fn json_body(response: Response) -> Value {
+    let access_token = support::set_cookie(&response, "bo_at").filter(|value| !value.is_empty());
+    let refresh_token = support::set_cookie(&response, "bo_rt").filter(|value| !value.is_empty());
     let body = response.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&body).unwrap()
+    let mut value: Value = serde_json::from_slice(&body).unwrap();
+    if let (Some(access_token), Some(object)) = (access_token, value.as_object_mut()) {
+        object.insert("accessToken".into(), json!(access_token));
+        object.insert("refreshToken".into(), json!(refresh_token));
+    }
+    value
 }
 
 async fn login(app: &Router, login_id: &str, password: &str) -> Response {
@@ -123,15 +135,14 @@ async fn refresh_token(app: &Router, login_id: &str) -> String {
 }
 
 async fn refresh_status(app: &Router, refresh_token: &str) -> StatusCode {
-    send(
-        app,
-        Method::POST,
-        "/api/v1/admin/auth/refresh",
-        None,
-        Some(json!({ "refreshToken": refresh_token })),
-    )
-    .await
-    .status()
+    app.clone()
+        .oneshot(support::session_request(
+            "/api/v1/admin/auth/refresh",
+            refresh_token,
+        ))
+        .await
+        .unwrap()
+        .status()
 }
 
 async fn account_id(pool: &PgPool, login_id: &str) -> Uuid {
@@ -147,7 +158,10 @@ fn app_for(database_url: &str, pool: PgPool) -> Router {
         host: [0, 0, 0, 0].into(),
         port: 0,
         database_url: database_url.to_owned(),
-        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
+        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned())
+            .with_client_ip_header("x-real-ip"),
+        public_origins: Vec::new(),
+        admin_origins: vec!["http://bo.test".to_owned()],
     };
     build_app(AppState::new(settings, pool), Duration::from_secs(5))
 }

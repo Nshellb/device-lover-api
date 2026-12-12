@@ -33,7 +33,10 @@ async fn connected_test_app() -> Option<(Router, PgPool)> {
         host: [0, 0, 0, 0].into(),
         port: 0,
         database_url: database_url.clone(),
-        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
+        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned())
+            .with_client_ip_header("x-real-ip"),
+        public_origins: Vec::new(),
+        admin_origins: vec!["http://bo.test".to_owned()],
     };
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(1))
@@ -85,7 +88,7 @@ async fn send(
     let mut request = Request::builder()
         .method(method)
         .uri(uri)
-        .header("x-forwarded-for", support::random_ip());
+        .header("x-real-ip", support::random_ip());
     if let Some(token) = token {
         request = request.header(AUTHORIZATION, format!("Bearer {token}"));
     }
@@ -103,9 +106,18 @@ async fn send(
         .unwrap()
 }
 
+/// 로그인·refresh 응답의 토큰은 쿠키로만 온다. 기존 단언을 그대로 쓰도록 쿠키 값을
+/// `accessToken`·`refreshToken`(새 RT가 없으면 null)으로 본문에 붙여 돌려준다.
 async fn json_body(response: Response) -> Value {
+    let access_token = support::set_cookie(&response, "bo_at").filter(|value| !value.is_empty());
+    let refresh_token = support::set_cookie(&response, "bo_rt").filter(|value| !value.is_empty());
     let body = response.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&body).unwrap()
+    let mut value: Value = serde_json::from_slice(&body).unwrap();
+    if let (Some(access_token), Some(object)) = (access_token, value.as_object_mut()) {
+        object.insert("accessToken".into(), json!(access_token));
+        object.insert("refreshToken".into(), json!(refresh_token));
+    }
+    value
 }
 
 async fn login(app: &Router, login_id: &str, password: &str) -> Response {
@@ -120,14 +132,13 @@ async fn login(app: &Router, login_id: &str, password: &str) -> Response {
 }
 
 async fn refresh(app: &Router, refresh_token: &str) -> Response {
-    send(
-        app,
-        Method::POST,
-        "/api/v1/admin/auth/refresh",
-        None,
-        Some(json!({ "refreshToken": refresh_token })),
-    )
-    .await
+    app.clone()
+        .oneshot(support::session_request(
+            "/api/v1/admin/auth/refresh",
+            refresh_token,
+        ))
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -243,7 +254,10 @@ async fn count_events(pool: &sqlx::PgPool, login_id: &str, event: &str) -> i64 {
 async fn refreshed_rt(app: &Router, refresh_token: &str) -> String {
     let response = refresh(app, refresh_token).await;
     assert_eq!(response.status(), StatusCode::OK);
-    json_body(response).await["refreshToken"].as_str().unwrap().to_owned()
+    json_body(response).await["refreshToken"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 #[tokio::test]
@@ -253,7 +267,10 @@ async fn lost_rotation_is_recovered_once_and_abandoned_rt_counts_as_reuse() {
     };
     let login_id = insert_admin(&pool, "editor", false).await;
     let response = login(&app, &login_id, PASSWORD).await;
-    let first_rt = json_body(response).await["refreshToken"].as_str().unwrap().to_owned();
+    let first_rt = json_body(response).await["refreshToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     // 회전 응답(second_rt)을 브라우저가 못 받았다 → grace가 지난 뒤 first_rt로 다시 온다.
     let lost_rt = refreshed_rt(&app, &first_rt).await;
@@ -277,9 +294,18 @@ async fn lost_rotation_is_recovered_once_and_abandoned_rt_counts_as_reuse() {
     let next_rt = refreshed_rt(&app, &recovered_rt).await;
 
     // 못 받았다던 RT가 나타났다 = 그 RT를 받은 쪽이 따로 있었다 → 세션 폐기
-    assert_eq!(refresh(&app, &lost_rt).await.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(refresh(&app, &next_rt).await.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(count_events(&pool, &login_id, "refresh_reuse_detected").await, 1);
+    assert_eq!(
+        refresh(&app, &lost_rt).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        refresh(&app, &next_rt).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        count_events(&pool, &login_id, "refresh_reuse_detected").await,
+        1
+    );
 }
 
 #[tokio::test]
@@ -289,7 +315,10 @@ async fn second_recovery_in_a_row_is_treated_as_reuse() {
     };
     let login_id = insert_admin(&pool, "editor", false).await;
     let response = login(&app, &login_id, PASSWORD).await;
-    let first_rt = json_body(response).await["refreshToken"].as_str().unwrap().to_owned();
+    let first_rt = json_body(response).await["refreshToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     refreshed_rt(&app, &first_rt).await;
     age_session(&pool, &login_id).await;
@@ -298,10 +327,19 @@ async fn second_recovery_in_a_row_is_treated_as_reuse() {
     // 복구 회전 뒤 새 RT를 한 번도 안 쓴 채 first_rt가 또 오면, 복구된 RT를 받은 쪽과
     // first_rt를 가진 쪽이 따로 있는 것 → 재사용으로 본다(abandoned 기록을 덮어쓰지 않는다).
     age_session(&pool, &login_id).await;
-    assert_eq!(refresh(&app, &first_rt).await.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(refresh(&app, &recovered_rt).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        refresh(&app, &first_rt).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        refresh(&app, &recovered_rt).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(count_events(&pool, &login_id, "refresh_recovered").await, 1);
-    assert_eq!(count_events(&pool, &login_id, "refresh_reuse_detected").await, 1);
+    assert_eq!(
+        count_events(&pool, &login_id, "refresh_reuse_detected").await,
+        1
+    );
 }
 
 #[tokio::test]
@@ -446,19 +484,18 @@ async fn logout_revokes_refresh_token() {
     let tokens = json_body(login(&app, &login_id, PASSWORD).await).await;
     let refresh_token = tokens["refreshToken"].as_str().unwrap().to_owned();
 
-    let body = Some(json!({ "refreshToken": refresh_token }));
-    let response = send(
-        &app,
-        Method::POST,
-        "/api/v1/admin/auth/logout",
-        None,
-        body.clone(),
-    )
-    .await;
+    let logout = || {
+        app.clone().oneshot(support::session_request(
+            "/api/v1/admin/auth/logout",
+            &refresh_token,
+        ))
+    };
+    let response = logout().await.unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(support::set_cookie(&response, "bo_at").as_deref(), Some(""));
+    assert_eq!(support::set_cookie(&response, "bo_rt").as_deref(), Some(""));
     // 멱등
-    let response = send(&app, Method::POST, "/api/v1/admin/auth/logout", None, body).await;
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(logout().await.unwrap().status(), StatusCode::NO_CONTENT);
 
     assert_eq!(
         refresh(&app, &refresh_token).await.status(),
@@ -524,7 +561,8 @@ async fn bootstrap_creates_owner_only_when_no_admin_exists() {
     let Some((_app, pool)) = connected_test_app().await else {
         return;
     };
-    let mut settings = AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned());
+    let mut settings =
+        AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()).with_client_ip_header("x-real-ip");
     let login_id = unique_login_id();
     settings.bootstrap = Some(BootstrapAdmin {
         login_id: login_id.clone(),
@@ -543,4 +581,195 @@ async fn bootstrap_creates_owner_only_when_no_admin_exists() {
             .await
             .unwrap();
     assert!(!exists);
+}
+
+fn cookie_request(method: Method, uri: &str, cookie: &str, origin: Option<&str>) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(axum::http::header::COOKIE, cookie);
+    if let Some(origin) = origin {
+        request = request.header(axum::http::header::ORIGIN, origin);
+    }
+    request.body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn browser_session_uses_cookies_with_origin_checks() {
+    let Some((app, pool)) = connected_test_app().await else {
+        return;
+    };
+    let login_id = insert_admin(&pool, "editor", false).await;
+    let response = login(&app, &login_id, PASSWORD).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let set_cookies: Vec<String> = response
+        .headers()
+        .get_all(axum::http::header::SET_COOKIE)
+        .iter()
+        .map(|value| value.to_str().unwrap().to_owned())
+        .collect();
+    assert!(set_cookies.iter().all(|cookie| cookie.contains("HttpOnly")
+        && cookie.contains("SameSite=Lax")
+        && cookie.contains("Secure")
+        && cookie.contains("Path=/")));
+    let access_token = support::set_cookie(&response, "bo_at").unwrap();
+    let refresh_token = support::set_cookie(&response, "bo_rt").unwrap();
+    // 본문에는 토큰이 없다(스크립트가 읽지 못하게)
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert!(body.get("accessToken").is_none() && body.get("refreshToken").is_none());
+
+    // AT 쿠키로 조회
+    let at_cookie = format!("bo_at={access_token}");
+    let me = app
+        .clone()
+        .oneshot(cookie_request(
+            Method::GET,
+            "/api/v1/admin/me",
+            &at_cookie,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(me.status(), StatusCode::OK);
+
+    // 쿠키 인증 변경 요청은 허용된 Origin만(없거나 다르면 403)
+    for origin in [None, Some("http://evil.test")] {
+        let response = app
+            .clone()
+            .oneshot(cookie_request(
+                Method::POST,
+                "/api/v1/admin/me/password",
+                &at_cookie,
+                origin,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let rt_cookie = format!("bo_rt={refresh_token}");
+    let response = app
+        .clone()
+        .oneshot(cookie_request(
+            Method::POST,
+            "/api/v1/admin/auth/refresh",
+            &rt_cookie,
+            Some("http://evil.test"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // 화면 이동용 GET refresh: 허용 출처 밖으로는 안 보낸다
+    let response = app
+        .clone()
+        .oneshot(cookie_request(
+            Method::GET,
+            "/api/v1/admin/auth/refresh?return_to=https%3A%2F%2Fevil.test%2F",
+            &rt_cookie,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // 쿠키를 회전하고 되돌아간다
+    let response = app
+        .clone()
+        .oneshot(cookie_request(
+            Method::GET,
+            "/api/v1/admin/auth/refresh?return_to=http%3A%2F%2Fbo.test%2Fdevices%3Fpage%3D2",
+            &rt_cookie,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[axum::http::header::LOCATION],
+        "http://bo.test/devices?page=2"
+    );
+    let rotated = support::set_cookie(&response, "bo_rt").unwrap();
+    assert!(!rotated.is_empty() && rotated != refresh_token);
+    assert!(support::set_cookie(&response, "bo_at").is_some_and(|value| !value.is_empty()));
+
+    // 죽은 세션이면 쿠키를 지우고 되돌린다(BO는 쿠키가 없으니 로그인 화면으로)
+    sqlx::query("UPDATE admin_sessions SET revoked_at = now() WHERE admin_user_id = (SELECT id FROM admin_users WHERE login_id = $1)")
+        .bind(&login_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let response = app
+        .clone()
+        .oneshot(cookie_request(
+            Method::GET,
+            "/api/v1/admin/auth/refresh?return_to=http%3A%2F%2Fbo.test%2F",
+            &format!("bo_rt={rotated}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(support::set_cookie(&response, "bo_rt").as_deref(), Some(""));
+    assert_eq!(support::set_cookie(&response, "bo_at").as_deref(), Some(""));
+}
+
+#[tokio::test]
+async fn dev_login_needs_the_dev_token() {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let Some((_, pool)) = connected_test_app().await else {
+        return;
+    };
+    let mut admin = AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned());
+    admin.dev_token = Some("dev-token".to_owned());
+    let settings = Settings {
+        host: [0, 0, 0, 0].into(),
+        port: 0,
+        database_url,
+        admin,
+        public_origins: Vec::new(),
+        admin_origins: vec![support::TEST_ORIGIN.to_owned()],
+    };
+    let app = build_app(
+        AppState::new(settings, pool.clone()),
+        Duration::from_secs(5),
+    );
+    let login_id = insert_admin(&pool, "editor", false).await;
+    let dev_login = |token: &str| {
+        app.clone().oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/admin/auth/dev-login")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "loginId": login_id }).to_string()))
+                .unwrap(),
+        )
+    };
+
+    assert_eq!(
+        dev_login("wrong").await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = dev_login("dev-token").await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(support::set_cookie(&response, "bo_at").is_some_and(|value| !value.is_empty()));
+
+    // 토큰이 설정되지 않은 앱(릴리스 빌드와 같음)에는 경로가 없는 것처럼 404
+    let (app, _) = connected_test_app().await.unwrap();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/admin/auth/dev-login")
+                .header(AUTHORIZATION, "Bearer dev-token")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "loginId": login_id }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

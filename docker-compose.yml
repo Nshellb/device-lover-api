@@ -31,8 +31,11 @@ services:
       # 최초 owner 계정. 관리자가 한 명도 없을 때만 생성된다(값은 셸 또는 .env에서).
       ADMIN_BOOTSTRAP_LOGIN_ID: ${ADMIN_BOOTSTRAP_LOGIN_ID:-}
       ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
-      # BO 서버와 같은 값. 운영에서는 필수(로그인을 BO 경유로만 받고 IP별 시도 제한을 믿을 수 있게).
-      ADMIN_PROXY_SECRET: ${ADMIN_PROXY_SECRET:-}
+      # 브라우저가 API를 직접 부르는 FO(공개)·BO(쿠키 세션) 출처. BO는 localhost로 연다.
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:4000,http://127.0.0.1:4000}
+      ADMIN_ALLOWED_ORIGINS: ${ADMIN_ALLOWED_ORIGINS:-http://localhost:4020}
+      # 로컬은 http라 Secure 쿠키를 끈다. 운영에서는 지우고 ADMIN_COOKIE_DOMAIN·ADMIN_CLIENT_IP_HEADER를 설정한다.
+      ADMIN_COOKIE_SECURE: "false"
     ports:
       - "4040:4040"
 

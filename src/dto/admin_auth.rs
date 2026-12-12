@@ -13,35 +13,25 @@ pub struct AdminLoginRequest {
 
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct AdminRefreshRequest {
-    pub refresh_token: String,
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct AdminChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
 }
 
+/// 로그인·refresh 응답. 토큰 자체는 httpOnly 쿠키(bo_at·bo_rt)로만 내려 스크립트가 읽지 못하게 한다.
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct AdminTokenResponse {
-    pub access_token: String,
+pub struct AdminSessionResponse {
     pub access_token_expires_at: DateTime<Utc>,
-    /// 새 RT. 동시 refresh grace 구간에서는 null이며, 이때 클라이언트는 가진 RT를 그대로 쓴다.
-    pub refresh_token: Option<String>,
-    /// RT 만료 시각(idle·절대 만료 중 이른 쪽). 쿠키 Max-Age 계산용.
+    /// RT 만료 시각(idle·절대 만료 중 이른 쪽)
     pub refresh_token_expires_at: DateTime<Utc>,
     pub must_change_password: bool,
 }
 
-impl From<IssuedTokens> for AdminTokenResponse {
-    fn from(tokens: IssuedTokens) -> Self {
+impl From<&IssuedTokens> for AdminSessionResponse {
+    fn from(tokens: &IssuedTokens) -> Self {
         Self {
-            access_token: tokens.access_token,
             access_token_expires_at: tokens.access_token_expires_at,
-            refresh_token: tokens.refresh_token,
             refresh_token_expires_at: tokens.refresh_token_expires_at,
             must_change_password: tokens.must_change_password,
         }

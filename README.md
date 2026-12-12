@@ -37,6 +37,12 @@ export DATABASE_URL='postgres://device_lover:device_lover@127.0.0.1:5432/device_
 export ADMIN_JWT_SECRET='local-dev-admin-secret-change-me-32b'
 export HOST='127.0.0.1'
 export PORT='4040'
+# 브라우저가 API를 직접 부르는 FO(4000)·BO(4020) 출처. BO 쿠키가 실리려면 BO와 같은 호스트명(localhost)으로 연다
+export CORS_ALLOWED_ORIGINS='http://localhost:4000,http://127.0.0.1:4000'
+export ADMIN_ALLOWED_ORIGINS='http://localhost:4020'
+export ADMIN_COOKIE_SECURE='false'
+# 개발 전용 고정 토큰(디버그 빌드에서만 동작). 아래 "BO 관리자 인증" 참고
+export ADMIN_DEV_TOKEN='dev-only-static-admin-token'
 cargo run
 ```
 
@@ -89,7 +95,19 @@ BO 계정은 `admin_users`를 쓴다(FO 회원 기능은 아직 없다. `users` 
 | `ADMIN_RT_IDLE_MIN` | | 120 | RT 무활동 만료(분). refresh할 때마다 연장 |
 | `ADMIN_RT_ABSOLUTE_HOURS` | | 12 | RT 절대 만료(시간). 로그인 시점 기준, 연장 안 됨 |
 | `ADMIN_BOOTSTRAP_LOGIN_ID` / `ADMIN_BOOTSTRAP_PASSWORD` | | - | 최초 owner 계정. 관리자가 한 명도 없을 때만 생성되고, 첫 로그인 때 비밀번호 변경이 강제된다. 생성 후에는 지운다 |
-| `ADMIN_PROXY_SECRET` | 운영 ✅ | - | BO 서버와 같은 값(32바이트 이상). 설정하면 로그인은 BO를 거친 요청만 받고, 시도 제한의 IP로 BO가 보낸 `X-Admin-Client-Ip`를 쓴다. 없으면 `X-Forwarded-For`를 쓰는데 API를 직접 불러 위조할 수 있다 |
+| `CORS_ALLOWED_ORIGINS` | ✅ | - | 공개 API를 부르는 FO 출처(쉼표 구분). credentials 없이 CORS만 허용 |
+| `ADMIN_ALLOWED_ORIGINS` | ✅ | - | BO 출처(쉼표 구분). credentials CORS, 쿠키 인증 변경 요청의 Origin 확인(CSRF), refresh 후 돌아갈 주소 확인에 쓴다. FO 출처는 넣지 않는다 |
+| `ADMIN_COOKIE_DOMAIN` | 운영 ✅ | - | 세션 쿠키 Domain. BO 서버도 쿠키를 받아야 하므로 BO와 API를 모두 덮는 가장 좁은 도메인(예: BO `bo.example.com`, API `api.bo.example.com`이면 `bo.example.com`). FO 호스트까지 덮지 않게 한다. 없으면 host-only(로컬은 둘 다 `localhost`로 열면 공유된다) |
+| `ADMIN_COOKIE_SECURE` | | true | 세션 쿠키 Secure. http 로컬 개발에서만 `false` |
+| `ADMIN_CLIENT_IP_HEADER` | 운영 ✅ | - | 클라이언트 IP 헤더(예: `x-real-ip`). 앞단 프록시가 항상 덮어쓰는 헤더만 지정한다. 헤더가 없으면 TCP 연결 주소를 쓴다. `X-Forwarded-For`는 보지 않는다 |
+| `ADMIN_DEV_TOKEN` | | - | 개발 전용 고정 토큰. 디버그 빌드에서만 읽고 릴리스 빌드(Docker 포함)는 무시한다 |
+
+세션은 API가 직접 심는 httpOnly 쿠키 `bo_at`(AT)·`bo_rt`(RT)로 유지한다(SameSite=Lax, 토큰은 응답 본문에 없음). BO 브라우저는 `credentials: "include"`로 API를 직접 부르고, BO 서버는 `bo_at`를 Bearer로 실어 서버 렌더링용 조회를 한다.
+
+- `POST /auth/login`: 쿠키 발급. `POST /auth/refresh`: `bo_rt` 쿠키로 회전(실패하면 쿠키 삭제 후 401). `POST /auth/logout`: 세션 폐기·쿠키 삭제
+- `GET /auth/refresh?return_to=<BO URL>`: 화면 이동 중 AT가 만료됐을 때 BO가 브라우저를 보내는 곳. 회전(실패하면 삭제) 후 `return_to`로 303
+- 쿠키로 인증하는 변경 요청(POST·PUT·PATCH·DELETE)은 `Origin`이 `ADMIN_ALLOWED_ORIGINS`에 있어야 한다(없거나 다르면 403). `Authorization: Bearer`도 계속 받는다(스크립트·테스트용)
+- `POST /auth/dev-login`(개발 전용): `Authorization: Bearer <ADMIN_DEV_TOKEN>`과 `{"loginId": "..."}`를 보내면 비밀번호 없이 그 활성 계정의 세션 쿠키를 준다. 토큰이 없으면 404. 브라우저에서는 BO 화면 콘솔에서 `fetch("http://localhost:4040/api/v1/admin/auth/dev-login", {method: "POST", credentials: "include", headers: {"content-type": "application/json", authorization: "Bearer dev-only-static-admin-token"}, body: JSON.stringify({loginId: "<아이디>"})})` 후 새로고침
 
 정책(코드 상수): 비밀번호 10자 이상·영문/숫자/특수문자 중 2종 이상, 계정당 활성 세션 5개, 동시 refresh 유예 10초.
 

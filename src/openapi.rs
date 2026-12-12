@@ -4,6 +4,7 @@
         crate::routes::health::health,
         crate::routes::admin_auth::login,
         crate::routes::admin_auth::refresh,
+        crate::routes::admin_auth::refresh_redirect,
         crate::routes::admin_auth::logout,
         crate::routes::admin_auth::me,
         crate::routes::admin_auth::change_password,
@@ -40,6 +41,8 @@
         crate::routes::catalog::list_devices,
         crate::routes::catalog::get_device,
         crate::routes::catalog::get_comparison,
+        crate::routes::search::search,
+        crate::routes::search::resolve_comparison,
         crate::routes::catalog::get_home,
         crate::routes::catalog::list_admin_devices,
         crate::routes::catalog::list_admin_device_brands,
@@ -55,9 +58,8 @@
     components(schemas(
         crate::routes::health::HealthResponse,
         crate::dto::AdminLoginRequest,
-        crate::dto::AdminRefreshRequest,
         crate::dto::AdminChangePasswordRequest,
-        crate::dto::AdminTokenResponse,
+        crate::dto::AdminSessionResponse,
         crate::dto::AdminMeResponse,
         crate::admin_auth::AdminRole,
         crate::dto::AdminAccountStatus,
@@ -118,7 +120,7 @@
         (name = "admin-auth", description = "BO admin authentication (access token 15m, rotating refresh token)"),
         (name = "catalog", description = "Public device catalog"),
         (name = "analytics", description = "Privacy-limited product analytics collection"),
-        (name = "admin", description = "BO admin API — requires an admin access token (admin_bearer)"),
+        (name = "admin", description = "BO admin API — requires an admin access token (admin_bearer, or the bo_at cookie from a browser)"),
     ),
     modifiers(&AdminBearerScheme)
 )]
@@ -128,7 +130,9 @@ struct AdminBearerScheme;
 
 impl utoipa::Modify for AdminBearerScheme {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
-        use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+        use utoipa::openapi::security::{
+            ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme,
+        };
 
         let components = openapi.components.get_or_insert_with(Default::default);
         components.add_security_scheme(
@@ -139,6 +143,11 @@ impl utoipa::Modify for AdminBearerScheme {
                     .bearer_format("JWT")
                     .build(),
             ),
+        );
+        // BO 화면(브라우저)은 로그인 때 API가 심은 httpOnly 쿠키로 인증한다.
+        components.add_security_scheme(
+            "admin_cookie",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new("bo_at"))),
         );
     }
 }

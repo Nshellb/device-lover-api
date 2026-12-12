@@ -26,6 +26,8 @@ fn app_with(database_url: &str) -> (Router, PgPool) {
         port: 0,
         database_url: database_url.to_owned(),
         admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
+        public_origins: Vec::new(),
+        admin_origins: vec!["http://bo.test".to_owned()],
     };
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(1000))

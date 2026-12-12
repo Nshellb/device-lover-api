@@ -20,6 +20,8 @@ fn test_app(database_url: &str) -> Result<(axum::Router, PgPool), sqlx::Error> {
         admin: device_lover_api::config::AdminAuthSettings::new(
             "test-admin-jwt-secret-at-least-32-bytes".to_owned(),
         ),
+        public_origins: Vec::new(),
+        admin_origins: vec!["http://bo.test".to_owned()],
     };
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(1))

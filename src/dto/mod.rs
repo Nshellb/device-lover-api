@@ -13,8 +13,7 @@ pub use admin_account::{
     CreatedAdminAccountResponse, ResetAdminPasswordResponse, UpdateAdminAccountRequest,
 };
 pub use admin_auth::{
-    AdminChangePasswordRequest, AdminLoginRequest, AdminMeResponse, AdminRefreshRequest,
-    AdminTokenResponse,
+    AdminChangePasswordRequest, AdminLoginRequest, AdminMeResponse, AdminSessionResponse,
 };
 pub use brand::{AdminBrand, BrandInput};
 pub use camera::{

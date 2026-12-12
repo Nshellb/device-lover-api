@@ -9,6 +9,11 @@ pub struct Settings {
     pub port: u16,
     pub database_url: String,
     pub admin: AdminAuthSettings,
+    /// 공개 API를 부르는 출처(FO). credentials 없이 CORS만 허용한다. `CORS_ALLOWED_ORIGINS`.
+    pub public_origins: Vec<String>,
+    /// BO 출처. credentials CORS, 쿠키 인증 변경 요청의 Origin 확인(CSRF), refresh 후 돌아갈
+    /// 주소 확인에 쓴다. FO와 나눠 FO의 XSS가 관리자 세션으로 이어지지 않게 한다. `ADMIN_ALLOWED_ORIGINS`.
+    pub admin_origins: Vec<String>,
 }
 
 /// BO 관리자 인증 설정. 수명은 env로 조정하고, 나머지 정책은 코드 상수로 둔다.
@@ -21,10 +26,17 @@ pub struct AdminAuthSettings {
     pub refresh_absolute_ttl: Duration,
     /// 관리자 계정이 하나도 없을 때만 쓰는 최초 owner 계정.
     pub bootstrap: Option<BootstrapAdmin>,
-    /// BO 서버만 아는 공유 비밀값. 설정하면 로그인은 이 값을 실은 요청(BO 경유)만 받고,
-    /// 로그인 시도 제한의 IP는 BO가 보낸 `X-Admin-Client-Ip`를 쓴다. 없으면 `X-Forwarded-For`
-    /// 첫 값을 쓰는데, API를 직접 부르면 위조할 수 있어 운영에서는 설정해야 한다.
-    pub proxy_secret: Option<String>,
+    /// 세션 쿠키(bo_at·bo_rt)의 Domain. BO 서버도 쿠키를 읽어야 하므로 운영에서는 BO와 API의
+    /// 공통 상위 도메인(예: `.example.com`)을 준다. 없으면 host-only(로컬 localhost는 포트 무관 공유).
+    pub cookie_domain: Option<String>,
+    /// 세션 쿠키 Secure 속성. 기본 true, http 로컬 개발에서만 `ADMIN_COOKIE_SECURE=false`.
+    pub cookie_secure: bool,
+    /// 클라이언트 IP를 담은 헤더(예: 앞단 프록시가 덮어쓰는 `x-real-ip`). 로그인 시도 제한·접속기록에 쓴다.
+    /// 앞단 프록시가 이 헤더를 항상 덮어쓸 때만 설정한다. 없으면 TCP 연결 주소를 쓴다.
+    pub client_ip_header: Option<String>,
+    /// 개발 전용 고정 토큰(`ADMIN_DEV_TOKEN`). 디버그 빌드에서만 읽고, 릴리스 빌드에서는 항상 None.
+    /// `POST /api/v1/admin/auth/dev-login`에 Bearer로 실으면 비밀번호 없이 세션을 연다.
+    pub dev_token: Option<String>,
 }
 
 impl std::fmt::Debug for AdminAuthSettings {
@@ -35,10 +47,10 @@ impl std::fmt::Debug for AdminAuthSettings {
             .field("refresh_idle_ttl", &self.refresh_idle_ttl)
             .field("refresh_absolute_ttl", &self.refresh_absolute_ttl)
             .field("bootstrap", &self.bootstrap)
-            .field(
-                "proxy_secret",
-                &self.proxy_secret.as_ref().map(|_| "<redacted>"),
-            )
+            .field("cookie_domain", &self.cookie_domain)
+            .field("cookie_secure", &self.cookie_secure)
+            .field("client_ip_header", &self.client_ip_header)
+            .field("dev_token", &self.dev_token.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -72,8 +84,17 @@ impl AdminAuthSettings {
             refresh_idle_ttl: Duration::minutes(Self::DEFAULT_REFRESH_IDLE_MINUTES),
             refresh_absolute_ttl: Duration::hours(Self::DEFAULT_REFRESH_ABSOLUTE_HOURS),
             bootstrap: None,
-            proxy_secret: None,
+            cookie_domain: None,
+            cookie_secure: true,
+            client_ip_header: None,
+            dev_token: None,
         }
+    }
+
+    /// 테스트용: 클라이언트 IP 헤더를 믿도록 한다.
+    pub fn with_client_ip_header(mut self, header: &str) -> Self {
+        self.client_ip_header = Some(header.to_ascii_lowercase());
+        self
     }
 
     fn load() -> Result<Self, ConfigError> {
@@ -105,15 +126,18 @@ impl AdminAuthSettings {
             _ => return Err(ConfigError::AdminBootstrapIncomplete),
         };
 
-        settings.proxy_secret = non_empty_env("ADMIN_PROXY_SECRET");
-        if settings
-            .proxy_secret
-            .as_ref()
-            .is_some_and(|secret| secret.len() < Self::MIN_SECRET_BYTES)
-        {
-            return Err(ConfigError::AdminProxySecretTooShort(
-                Self::MIN_SECRET_BYTES,
-            ));
+        settings.cookie_domain = non_empty_env("ADMIN_COOKIE_DOMAIN");
+        settings.cookie_secure = match non_empty_env("ADMIN_COOKIE_SECURE").as_deref() {
+            None | Some("true") => true,
+            Some("false") => false,
+            Some(_) => return Err(ConfigError::InvalidBool("ADMIN_COOKIE_SECURE")),
+        };
+        settings.client_ip_header =
+            non_empty_env("ADMIN_CLIENT_IP_HEADER").map(|header| header.to_ascii_lowercase());
+        if cfg!(debug_assertions) {
+            settings.dev_token = non_empty_env("ADMIN_DEV_TOKEN");
+        } else if non_empty_env("ADMIN_DEV_TOKEN").is_some() {
+            tracing::warn!("ADMIN_DEV_TOKEN is ignored in release builds");
         }
 
         Ok(settings)
@@ -153,8 +177,10 @@ pub enum ConfigError {
     InvalidPositiveNumber(&'static str),
     #[error("ADMIN_BOOTSTRAP_LOGIN_ID and ADMIN_BOOTSTRAP_PASSWORD must be set together")]
     AdminBootstrapIncomplete,
-    #[error("ADMIN_PROXY_SECRET must be at least {0} bytes")]
-    AdminProxySecretTooShort(usize),
+    #[error("{0} must be true or false")]
+    InvalidBool(&'static str),
+    #[error("{0} has an invalid origin: {1}")]
+    InvalidOrigin(&'static str, String),
 }
 
 impl Settings {
@@ -178,10 +204,33 @@ impl Settings {
             port,
             database_url,
             admin,
+            public_origins: origins_env("CORS_ALLOWED_ORIGINS")?,
+            admin_origins: origins_env("ADMIN_ALLOWED_ORIGINS")?,
         })
     }
 
     pub fn socket_addr(&self) -> SocketAddr {
         SocketAddr::new(self.host, self.port)
     }
+}
+
+/// 쉼표로 구분한 출처 목록. 브라우저 Origin 헤더와 같은 표기(`https://bo.example.com`)로 맞춘다.
+fn origins_env(name: &'static str) -> Result<Vec<String>, ConfigError> {
+    std::env::var(name)
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+        .map(|origin| {
+            let invalid = || ConfigError::InvalidOrigin(name, origin.to_owned());
+            let normalized = url::Url::parse(origin)
+                .map_err(|_| invalid())?
+                .origin()
+                .ascii_serialization();
+            if normalized == "null" {
+                return Err(invalid());
+            }
+            Ok(normalized)
+        })
+        .collect()
 }

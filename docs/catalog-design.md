@@ -300,7 +300,7 @@ detail/comparisons/home도 하나의 read-only REPEATABLE READ 트랜잭션에�
 
 variant는 전환 초기 기존 문구를 유지하되 대표 구성 의미로 안내한다. 나중에 구성 선택 UI를 만들 때 구성 식별자와 사양 override 계약을 추가한다. 현재 컴포넌트는 nonempty devices를 가정하므로 home 빈 상태부터 처리한다. 3개 비교 메타데이터도 비교 문구로 생성한다. 이미지 host 허용 목록과 null 처리도 연결 시 검증한다.
 
-Next 서버에서 Rust API를 호출하는 방식으로 시작하고, 브라우저 검색은 같은 origin의 Next Route Handler를 통해 계약을 전달한다. API URL은 서버 환경변수에 둔다. Next와 API의 기본 3000 포트 충돌은 API를 3001 등으로 분리한다. 직접 브라우저→API 구조를 택하면 CORS 범위를 별도로 확정한다.
+서버 렌더링은 Next 서버가 Rust API를 호출하고, 브라우저(검색·비교 바·수집)는 API를 직접 호출한다(BFF 없음). 허용 출처는 API의 `CORS_ALLOWED_ORIGINS`로 정한다. 스마트폰·카메라 통합 검색(`/api/v1/search`)과 비교 식별자의 카테고리 판별(`/api/v1/comparisons/resolved`)도 API가 맡는다.
 
 ## 6. 구현 순서와 검증
 

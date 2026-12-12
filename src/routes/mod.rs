@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod health;
 pub mod popularity;
 pub mod route_misses;
+pub mod search;
 pub mod software_versions;
 pub mod wireless_technologies;
 
@@ -21,6 +22,7 @@ pub fn router() -> Router<AppState> {
         .merge(catalog::router())
         .merge(popularity::router())
         .merge(route_misses::router())
+        .merge(search::router())
         .merge(software_versions::router())
         .merge(wireless_technologies::router())
         .merge(admin_auth::router())

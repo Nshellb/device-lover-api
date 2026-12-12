@@ -1,17 +1,16 @@
 use std::convert::Infallible;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
-use axum::extract::FromRequestParts;
+use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::header::{AUTHORIZATION, USER_AGENT};
 use axum::http::request::Parts;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::cookie::{ACCESS_TOKEN_COOKIE, read_cookie, require_allowed_origin};
 use super::{AdminRole, decode_access_token};
 use crate::error::AppError;
 use crate::state::AppState;
 
-const MAX_IP_CHARS: usize = 64;
 const MAX_USER_AGENT_CHARS: usize = 512;
 
 /// 유효한 관리자 AT + 살아 있는 세션·활성 계정. 비밀번호 변경이 필요한 상태도 통과시킨다.
@@ -31,7 +30,20 @@ impl FromRequestParts<AppState> for AdminSession {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let token = bearer_token(parts).ok_or(AppError::Unauthorized)?;
+        // 브라우저(BO 화면)는 API가 심은 httpOnly 쿠키로, 그 밖의 클라이언트는 Bearer로 온다.
+        let token = match bearer_token(parts) {
+            Some(token) => token,
+            None => {
+                let token = read_cookie(&parts.headers, ACCESS_TOKEN_COOKIE)
+                    .ok_or(AppError::Unauthorized)?;
+                require_allowed_origin(
+                    &state.settings.admin_origins,
+                    &parts.method,
+                    &parts.headers,
+                )?;
+                token
+            }
+        };
         let claims = decode_access_token(token, &state.settings.admin.jwt_secret)?;
 
         // AT 서명만 믿지 않고 세션·계정 상태를 매 요청 확인한다. 세션 폐기(로그아웃·권한 변경·
@@ -100,19 +112,13 @@ impl FromRequestParts<AppState> for OwnerAuth {
     }
 }
 
-/// BO 서버(BFF)가 API를 부를 때 싣는 헤더.
-pub const PROXY_SECRET_HEADER: &str = "x-admin-proxy-secret";
-pub const CLIENT_IP_HEADER: &str = "x-admin-client-ip";
-
-/// 로그인 요청의 클라이언트 정보. 접속기록과 로그인 시도 제한(IP별)에 쓴다.
-/// - `ADMIN_PROXY_SECRET`이 설정돼 있고 요청의 비밀값이 맞으면(BO 경유) `X-Admin-Client-Ip`를 믿는다.
-/// - 그 외에는 `X-Forwarded-For` 첫 값. 위조할 수 있으므로 비밀값이 설정된 환경에서는
-///   로그인 자체가 BO 경유(`via_proxy`)만 허용된다(service::login).
+/// 요청한 클라이언트 정보. 접속기록과 로그인 시도 제한(IP별)에 쓴다.
+/// IP는 `ADMIN_CLIENT_IP_HEADER`(앞단 프록시가 덮어쓰는 헤더), 없으면 TCP 연결 주소.
+/// 브라우저가 넣을 수 있는 `X-Forwarded-For`는 보지 않는다.
 #[derive(Clone, Debug, Default)]
 pub struct ClientMeta {
     pub ip: Option<String>,
     pub user_agent: Option<String>,
-    pub via_proxy: bool,
 }
 
 impl FromRequestParts<AppState> for ClientMeta {
@@ -131,38 +137,26 @@ impl FromRequestParts<AppState> for ClientMeta {
                 .filter(|value| !value.is_empty())
         };
 
-        let via_proxy = state
+        // 헤더 값이 IP 형식이 아니면 버린다(집계 키가 오염되지 않게). 없으면 연결 주소.
+        let ip = state
             .settings
             .admin
-            .proxy_secret
+            .client_ip_header
             .as_deref()
-            .zip(header(PROXY_SECRET_HEADER))
-            .is_some_and(|(expected, given)| secrets_match(expected, given));
-
-        let ip = if via_proxy {
-            // BO가 확인한 클라이언트 IP. 형식이 아니면 버린다(집계 키가 오염되지 않게).
-            header(CLIENT_IP_HEADER)
-                .and_then(|value| value.parse::<IpAddr>().ok())
-                .map(|ip| ip.to_string())
-        } else {
-            header("x-forwarded-for")
-                .and_then(|value| value.split(',').next())
-                .map(|value| truncate(value.trim(), MAX_IP_CHARS))
-        };
+            .and_then(header)
+            .and_then(|value| value.parse::<IpAddr>().ok())
+            .or_else(|| {
+                parts
+                    .extensions
+                    .get::<ConnectInfo<SocketAddr>>()
+                    .map(|ConnectInfo(addr)| addr.ip())
+            })
+            .map(|ip| ip.to_string());
         let user_agent =
             header(USER_AGENT.as_str()).map(|value| truncate(value, MAX_USER_AGENT_CHARS));
 
-        Ok(Self {
-            ip,
-            user_agent,
-            via_proxy,
-        })
+        Ok(Self { ip, user_agent })
     }
-}
-
-/// 비교 시간으로 비밀값이 드러나지 않게 해시끼리 비교한다.
-fn secrets_match(expected: &str, given: &str) -> bool {
-    Sha256::digest(expected.as_bytes()) == Sha256::digest(given.as_bytes())
 }
 
 fn bearer_token(parts: &Parts) -> Option<&str> {

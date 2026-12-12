@@ -60,7 +60,7 @@ Docker 이미지는 release 빌드다. 아래 "필수"가 비면 시작하지 �
 |---|---|---|
 | `NEXT_PUBLIC_API_BASE_URL` | **빌드** | `https://api.bo.example.com` (브라우저 번들에 박힌다) |
 | `NEXT_PUBLIC_SITE_URL` | **빌드** | `https://www.example.com` (canonical·OG·sitemap) |
-| `API_BASE_URL` | 실행 | API 내부 주소. 예 `http://api:4040` |
+| `API_BASE_URL` | 실행 | API 내부 주소. 예 `http://api:4040`. 빌드는 API를 부르지 않는다(첫 화면도 요청 때 렌더링) |
 | `INTERNAL_API_KEY` | 실행 | API와 같은 값 |
 | `NEXT_DEPLOYMENT_ID` | 빌드 | 배포마다 다른 값(예: git 커밋 해시). 아래 "무중단 배포" |
 
@@ -72,11 +72,13 @@ Docker 이미지는 release 빌드다. 아래 "필수"가 비면 시작하지 �
 | `NEXT_PUBLIC_FO_BASE_URL` | **빌드** | `https://www.example.com` (이미지 미리보기) |
 | `API_BASE_URL` | 실행 | API 내부 주소 |
 | `INTERNAL_API_KEY` | 실행 | API와 같은 값 |
+| `BO_PUBLIC_URL` | 실행 | `https://bo.example.com` (사용자가 여는 BO 주소, `ADMIN_ALLOWED_ORIGINS`와 같은 출처). 아래 설명 |
 | `NEXT_DEPLOYMENT_ID` | 빌드 | FO와 같음 |
 
 - `NEXT_PUBLIC_*`는 빌드할 때 값이 고정된다. 값을 바꾸면 **다시 빌드**해야 한다.
 - `next build`는 빌드 값이, `next start`는 실행 값이 없으면 바로 실패한다. 로컬에서 운영 빌드만 확인할 때는 `SKIP_DEPLOY_ENV_CHECK=1`.
 - `NEXT_DEPLOYMENT_ID`는 없어도 빌드되지만 경고가 나온다.
+- `BO_PUBLIC_URL`: 로그인 토큰(15분)이 끝난 뒤 화면을 이동하면 BO가 브라우저를 API refresh로 보내고, API는 쿠키를 갱신한 뒤 `return_to` 주소로 돌려보낸다. `next start`는 프록시가 넘긴 `Host`를 무시하고 요청 주소를 `localhost:<포트>`로 알기 때문에, 돌아올 주소는 이 값으로 만든다. API는 `return_to`가 `ADMIN_ALLOWED_ORIGINS` 아래가 아니면 400을 준다.
 
 ## 클라이언트 IP
 
@@ -90,14 +92,41 @@ Docker 이미지는 release 빌드다. 아래 "필수"가 비면 시작하지 �
 
 ## 배포 순서
 
-### 첫 배포 (빈 DB)
+### 첫 배포
+
+운영 DB는 로컬 개발 DB를 복원해서 시작한다. 빈 DB에서 API를 띄우면 테이블만 생기고 기기 데이터가 없다. 기기를 고치거나 추가하는 데이터 마이그레이션(0030, 0046~0050 등)도 대상 기기가 없어 아무 일을 하지 않는다.
 
 1. PostgreSQL 16을 만들고 `DATABASE_URL`을 준비한다. 백업을 켠다.
-2. API 환경변수와 `ADMIN_BOOTSTRAP_*`를 넣고 배포한다. 시작할 때 마이그레이션이 자동으로 적용되고 최초 owner가 만들어진다.
-3. FO·BO를 빌드·배포한다.
-4. BO에서 bootstrap 계정으로 로그인 → 비밀번호 변경 → OTP 등록(인증 앱이 있는 휴대폰 준비) → 복구 코드 보관.
-5. API에서 `ADMIN_BOOTSTRAP_*`를 지우고 다시 배포한다.
-6. 아래 "배포 후 확인"을 한다.
+2. 로컬에서 덤프를 만든다. 로컬 `docker compose`의 db가 떠 있고, 로컬 API를 최신 코드로 한 번 띄워 마이그레이션이 모두 적용된 상태여야 한다.
+
+   ```bash
+   scripts/export-initial-db.sh ~/device-lover-initial.dump
+   ```
+
+   - 스키마, 카탈로그 데이터, 마이그레이션 기록(`_sqlx_migrations`)을 담는다. 관리자 계정·세션·로그인/감사 기록, `users`, 접속 통계는 테이블만 만들고 내용은 담지 않는다.
+   - 로컬 마이그레이션 기록이 `migrations/`와 다르면(빠진 파일, 적용 뒤 내용이 바뀐 파일) 멈춘다. 그대로 복원하면 API가 체크섬 불일치로 시작하지 않기 때문이다.
+   - 실제 카탈로그 데이터가 들어 있다. 저장소(공개) 밖에 두고 커밋하지 않는다.
+3. **API를 띄우기 전에** 빈 운영 DB에 복원한다. `--single-transaction`이라 실패하면 아무것도 남지 않으므로 원인을 고친 뒤 다시 실행하면 된다.
+
+   ```bash
+   pg_restore --no-owner --no-privileges --single-transaction \
+     -d "$DATABASE_URL" ~/device-lover-initial.dump
+
+   # pg_restore가 없으면(운영 DB 주소가 컨테이너에서 닿아야 한다)
+   docker run --rm -i postgres:16-alpine pg_restore --no-owner --no-privileges \
+     --single-transaction -d "$DATABASE_URL" < ~/device-lover-initial.dump
+   ```
+
+   - 덤프에 `CREATE EXTENSION pgcrypto`가 들어 있다. 복원하는 DB 사용자가 확장을 만들 수 있어야 한다(관리형 DB의 기본 관리자 계정은 대개 된다).
+   - API를 먼저 띄워 테이블이 이미 있으면 복원이 실패한다. 새 DB를 만들거나, 데이터가 없는 것을 확인하고 `DROP SCHEMA public CASCADE; CREATE SCHEMA public;` 후 다시 복원한다.
+   - `SELECT count(*) FROM device_models;`가 스크립트가 출력한 기기 수와 같은지 본다.
+4. API 환경변수와 `ADMIN_BOOTSTRAP_*`를 넣고 배포한다. 적용할 마이그레이션이 없으니 바로 시작하고, 관리자가 없으므로 최초 owner가 만들어진다.
+5. FO·BO를 빌드·배포한다. 빌드는 API를 부르지 않으므로 API보다 먼저 해도 된다.
+6. BO에서 bootstrap 계정으로 로그인 → 비밀번호 변경 → OTP 등록(인증 앱이 있는 휴대폰 준비) → 복구 코드 보관.
+7. API에서 `ADMIN_BOOTSTRAP_*`를 지우고 다시 배포한다.
+8. 아래 "배포 후 확인"을 한다.
+
+첫 배포 뒤로는 운영 DB가 원본이다. 카탈로그는 운영 BO에서 고치고, 이 덤프를 다시 복원하지 않는다.
 
 관리자가 한 명도 없고 bootstrap 값도 없으면 아무도 로그인할 수 없다. 그때는 bootstrap 값을 넣고 재시작한다.
 
@@ -142,6 +171,7 @@ API·BO·FO를 순서 없이, 끊김 없이 배포하기 위한 약속이다. �
 **FO·BO**
 - `NEXT_DEPLOYMENT_ID`를 배포마다 다르게(예: git 커밋 해시) 넣고 빌드한다. 롤링 중에 구 화면이 새 서버를 만나면 화면 이동 대신 새로고침해서 깨진 JS·CSS를 받지 않는다.
 - 같은 배포의 인스턴스는 같은 값을 쓴다(한 번 빌드한 결과물을 여러 대에 배포).
+- 새로 뜬 FO 인스턴스는 API 응답 캐시가 비어 있다. API 장애 중에 FO를 배포하면 새 인스턴스의 홈이 오류 화면이 되므로, API가 정상일 때 배포한다.
 - 가능하면 이전 배포의 정적 파일(`/_next/static`)을 CDN에 잠시 남겨 둔다. 배포 직전에 페이지를 연 사용자가 다음 JS를 받을 수 있다.
 - 서버 한 대를 통째로 바꾸는 배포라면 `NEXT_DEPLOYMENT_ID`가 없어도 되지만, 배포 순간에 열려 있던 탭은 다음 이동에서 오류가 날 수 있다.
 
@@ -194,7 +224,7 @@ curl -s -o /dev/null -w "%{http_code}\n" \
 
 - [ ] FO 검색·비교·기기 상세가 뜬다(개발자 도구에 CORS 오류 없음).
 - [ ] BO 로그인 → OTP 코드 → 콘솔 화면. 새로고침해도 로그인 유지.
-- [ ] BO에서 15분 넘게 둔 뒤 다른 메뉴로 이동해도 로그인 화면이나 400 화면으로 튕기지 않는다(`ADMIN_ALLOWED_ORIGINS`와 BO 주소의 http/https가 맞는지 확인하는 것).
+- [ ] BO에서 15분 넘게 둔 뒤 다른 메뉴로 이동해도 로그인 화면이나 400 화면으로 튕기지 않는다(BO의 `BO_PUBLIC_URL`과 API의 `ADMIN_ALLOWED_ORIGINS`가 http/https까지 같은 출처인지 확인하는 것).
 - [ ] API 시작 로그에 `WARN`이 없다.
 - [ ] 로그인 기록의 IP가 실제 내 IP다(프록시 IP면 `CLIENT_IP_HEADER`가 틀린 것):
   `SELECT created_at, login_id, event, ip FROM admin_login_events ORDER BY created_at DESC LIMIT 5;`
@@ -202,5 +232,5 @@ curl -s -o /dev/null -w "%{http_code}\n" \
 ## 운영하면서
 
 1. **요청 수 제한 켜기:** 처음 며칠은 `RATE_LIMIT_MODE=log`로 두고 `rate limit exceeded` 로그에 정상 사용자가 걸리는지 본다. 괜찮으면 `enforce`로 바꾼다([요청 수 제한](rate-limiting.md)).
-2. **CDN·WAF:** 붙이면 API의 `s-maxage` 캐시가 실제로 효과를 내고, 봇 차단도 맡길 수 있다([캐싱](caching.md)).
+2. **CDN·WAF:** 붙이면 API의 `s-maxage` 캐시가 실제로 효과를 내고, 봇 차단도 맡길 수 있다([캐싱](caching.md)). FO 홈 HTML은 요청 때 렌더링이라 CDN이 캐시하지 않는다. 홈까지 CDN에 맡기려면 [캐싱](caching.md) 4절에 적은 대로 빌드 때 미리 만들게 되돌린다(그러면 FO 빌드에 API가 필요하다).
 3. **백업:** DB 자동 백업과 복원 연습. 관리자 계정·OTP·로그인 기록이 모두 DB에 있다.

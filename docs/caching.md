@@ -78,6 +78,16 @@ BO:          캐시 없음(브라우저·서버 모두 no-store) → API → DB
 - 60초가 지난 뒤 첫 요청은 저장된 결과를 받고, 뒤에서 새로 받는다. 한산한 페이지는 첫 방문 한 번만 오래된 내용을 볼 수 있다.
 - API의 `Cache-Control`은 이 캐시에 영향을 주지 않는다. Next가 `revalidate` 값을 따른다.
 
+페이지 HTML은 페이지마다 다르다.
+
+- **홈(`/`)**: 요청 때마다 렌더링한다(`page.tsx`의 `connection()`). 빌드 때 미리 만들면 `next build`가 API를 불러서, 빌드 환경이 API에 닿아야 하고 API보다 먼저 배포할 수 없기 때문이다. API 응답은 위 fetch 캐시(60초)를 쓰므로 요청마다 API를 부르지는 않는다. 대신 다음을 감수한다.
+  - 요청마다 서버가 React 렌더링을 한다(CPU·응답 시간이 조금 늘어난다).
+  - HTML에 `Cache-Control: private, no-store`가 붙어 FO 앞에 CDN을 둬도 홈 HTML은 캐시되지 않는다.
+  - 새로 뜬 FO 인스턴스는 fetch 캐시가 비어 있다. 그때 API가 죽어 있으면 홈이 오류 화면이 된다(이미 떠 있던 인스턴스는 저장된 응답을 계속 쓴다).
+- **비교 페이지(`/[comparison]`)**: 경로별로 첫 요청 때 만들어 저장하고 60초가 지나면 다시 만든다(ISR). 빌드 때는 만들지 않는다.
+
+트래픽이 커지거나 FO 앞에 CDN을 두어 홈 HTML도 캐시하고 싶어지면, `connection()`을 빼서 빌드 때 미리 만들게 되돌린다. 그러면 FO 빌드 환경에 운영 API 주소(`API_BASE_URL`)와 `INTERNAL_API_KEY`를 넣고, API가 먼저 배포돼 있어야 한다.
+
 ## 5. BO: 캐시 없음
 
 - 브라우저: `lib/api/browser.ts`의 `adminFetch`가 모든 요청을 `cache: "no-store"`로 보낸다.
@@ -91,7 +101,8 @@ BO에서 사양을 고친 뒤 FO에 보이기까지의 최악값이다. 보통�
 
 | 화면 | CDN 없음 | CDN 있음 | 내역 |
 |---|---|---|---|
-| FO 서버 렌더링 페이지(홈·비교 페이지 첫 화면) | 약 1분 | 페이지 HTML 캐시에 따라 다름 | Next fetch 60초 |
+| FO 홈 | 약 1분 | 약 1분 | Next fetch 60초(HTML은 요청 때 렌더링, CDN이 캐시하지 않음) |
+| FO 비교 페이지 첫 화면 | 약 1분 | 페이지 HTML 캐시에 따라 다름 | Next fetch·ISR 60초 |
 | FO 검색·비교 바(새 탭·새로고침) | 약 2분 | 약 6분 | 브라우저 1분 + swr 1분 / CDN 5분 + swr 1분 |
 | FO 검색·비교 바(같은 탭을 계속 쓰는 중) | 약 7분 | 약 11분 | 위 값 + TanStack Query 5분 |
 | 인기 목록 | 약 16분 | 약 16분 | API 메모리 5분 + HTTP 캐시 5분 + swr 1분 + TanStack Query 5분 |
@@ -113,6 +124,6 @@ BO에서 사양을 고친 뒤 FO에 보이기까지의 최악값이다. 보통�
 
 - **CDN 구성:** 지금은 API 앞에 CDN이 없다. 붙이면 `s-maxage`가 효과를 낸다.
   - BO가 브라우저에서 공개 조회 경로를 부르게 되면 CDN 캐시를 받을 수 있다. 지금 BO 조회는 모두 관리자 경로라 `no-store`다.
-- **FO 페이지 HTML의 CDN 캐시:** Next는 정적 재생성(ISR) 페이지의 `stale-while-revalidate`를 `expireTime`(기본 1년)으로 계산한다. FO 앞에 직접 CDN을 둔다면 `next.config`의 `expireTime`을 짧게 정한다.
+- **FO 페이지 HTML의 CDN 캐시:** Next는 정적 재생성(ISR) 페이지의 `stale-while-revalidate`를 `expireTime`(기본 1년)으로 계산한다. FO 앞에 직접 CDN을 둔다면 `next.config`의 `expireTime`을 짧게 정한다. 비교 페이지가 해당하고, 홈은 요청 때 렌더링이라 CDN이 캐시하지 않는다([4절](#4-fo-서버-렌더링-next-fetch-캐시)).
 - **`stale-if-error`:** API·DB 장애 때 CDN이 저장된 응답을 주게 하는 지시. CDN을 정한 뒤 지원 여부를 보고 추가한다.
 - **요청 수 제한:** [요청 수 제한 정책](rate-limiting.md). 캐시가 응답한 요청은 API에 오지 않으므로 API의 제한은 캐시를 비껴가는 요청(새 검색어·쿼리 파라미터, 수집 POST)에 걸린다.

@@ -2,7 +2,7 @@
 
 Rust/Axum + PostgreSQL 기반 API. health, 공개 기기 카탈로그 조회 API와 BO 관리자 API를 제공한다.
 
-운영 배포(API·FO·BO 환경변수, 순서, 되돌리기, 배포 후 확인)는 [배포 가이드](docs/deployment.md)를 본다. release 빌드(Docker 이미지)는 `CORS_ALLOWED_ORIGINS`·`ADMIN_ALLOWED_ORIGINS`·`INTERNAL_API_KEY`·`ADMIN_OTP_ENCRYPTION_KEY`가 비면 시작하지 않는다.
+운영 배포(API·FO·BO 환경변수, 호환 규칙, 무중단 배포, 되돌리기, 배포 후 확인)는 [배포 가이드](docs/deployment.md)를 본다. 시작할 때의 마이그레이션은 DB에 더 새 마이그레이션이 있어도 실패하지 않아 이전 이미지로 되돌릴 수 있다. release 빌드(Docker 이미지)는 `CORS_ALLOWED_ORIGINS`·`ADMIN_ALLOWED_ORIGINS`·`INTERNAL_API_KEY`·`ADMIN_OTP_ENCRYPTION_KEY`가 비면 시작하지 않는다.
 
 ## Docker로 실행
 

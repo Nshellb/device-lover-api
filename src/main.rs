@@ -33,7 +33,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let settings = Settings::load()?;
     let pool = PgPoolOptions::new().connect(&settings.database_url).await?;
 
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    device_lover_api::migrator().run(&pool).await?;
     bootstrap_admin(&pool, &settings.admin).await?;
 
     let state = AppState::new(settings.clone(), pool);
@@ -91,7 +91,7 @@ async fn admin_recover(args: &[String]) -> i32 {
             return 1;
         }
     };
-    if let Err(error) = sqlx::migrate!("./migrations").run(&pool).await {
+    if let Err(error) = device_lover_api::migrator().run(&pool).await {
         eprintln!("마이그레이션에 실패했습니다: {error}");
         return 1;
     }

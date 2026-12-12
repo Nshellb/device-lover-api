@@ -1,11 +1,13 @@
 //! 요청을 보낸 클라이언트의 IP. 로그인 시도 제한·접속기록·감사 기록·요청 수 제한이 같은 규칙을 쓴다.
 //!
 //! - `CLIENT_IP_HEADER`가 설정돼 있으면 그 헤더(앞단 프록시가 항상 덮어쓰는 헤더)를 믿는다.
-//!   값이 IP 형식이 아니면 버린다(집계 키가 오염되지 않게).
+//!   값이 없거나 IP 형식이 아니면 버린다(집계 키가 오염되지 않게). 설정이 틀렸다는 뜻이므로
+//!   처음 한 번 경고 로그를 남긴다(`X-Forwarded-For`처럼 목록인 헤더를 지정한 경우 등).
 //! - 없으면 TCP 연결 주소.
 //! - 브라우저가 넣을 수 있는 `X-Forwarded-For`는 보지 않는다.
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::extract::ConnectInfo;
 use axum::http::{Extensions, HeaderMap};
@@ -16,15 +18,34 @@ pub fn client_ip(
     trusted_header: Option<&str>,
 ) -> Option<IpAddr> {
     trusted_header
-        .and_then(|name| headers.get(name))
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<IpAddr>().ok())
+        .and_then(|name| {
+            let ip = headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<IpAddr>().ok());
+            if ip.is_none() {
+                warn_unusable_header_once(name);
+            }
+            ip
+        })
         .or_else(|| {
             extensions
                 .get::<ConnectInfo<SocketAddr>>()
                 .map(|ConnectInfo(addr)| addr.ip())
         })
         .map(|ip| ip.to_canonical())
+}
+
+/// 요청마다 남기면 로그가 넘치므로 프로세스당 한 번만.
+fn warn_unusable_header_once(name: &str) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            header = name,
+            "CLIENT_IP_HEADER is missing or not a single IP; falling back to the TCP peer address \
+             (check that the proxy overwrites it with one address, e.g. X-Real-IP)"
+        );
+    }
 }
 
 /// 요청 수 제한의 집계 단위. IPv4는 주소 하나, IPv6는 /64 대역.

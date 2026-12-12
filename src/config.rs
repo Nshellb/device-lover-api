@@ -310,6 +310,8 @@ pub enum ConfigError {
     AdminOtpKeyNotSet,
     #[error("ADMIN_OTP_ENCRYPTION_KEY must be at least {0} bytes")]
     AdminOtpKeyTooShort(usize),
+    #[error("{0} must be set in release builds (see docs/deployment.md)")]
+    RequiredInRelease(&'static str),
 }
 
 impl Settings {
@@ -328,7 +330,7 @@ impl Settings {
             Err(_) => 3000,
         };
 
-        Ok(Self {
+        let settings = Self {
             host,
             port,
             database_url,
@@ -342,7 +344,61 @@ impl Settings {
                 Some("false") => false,
                 Some(_) => return Err(ConfigError::InvalidBool("API_DOCS_ENABLED")),
             },
-        })
+        };
+        // release 빌드(Docker 포함)는 운영으로 보고, 빠지면 오류 없이 기동해 나중에야 드러나는
+        // 값을 시작 단계에서 막는다. 개발 빌드는 로컬 편의를 위해 검사하지 않는다.
+        if !cfg!(debug_assertions) {
+            for warning in settings.check_release()? {
+                tracing::warn!("{warning}");
+            }
+        }
+        Ok(settings)
+    }
+
+    /// 운영 필수값 검사. 빠지면 기동을 막을 값은 Err, 상황에 따라 맞을 수도 있는 값은 경고로 돌려준다.
+    ///
+    /// - 출처 목록이 비면 FO 검색은 CORS 오류, BO 로그인은 403(Origin 확인)으로 조용히 실패한다.
+    /// - INTERNAL_API_KEY가 없으면 FO·BO 서버 렌더링이 서버 IP 하나로 묶여 요청 수 제한에 걸린다.
+    pub fn check_release(&self) -> Result<Vec<String>, ConfigError> {
+        if self.public_origins.is_empty() {
+            return Err(ConfigError::RequiredInRelease("CORS_ALLOWED_ORIGINS"));
+        }
+        if self.admin_origins.is_empty() {
+            return Err(ConfigError::RequiredInRelease("ADMIN_ALLOWED_ORIGINS"));
+        }
+        if self.traffic.internal_api_key.is_none() {
+            return Err(ConfigError::RequiredInRelease("INTERNAL_API_KEY"));
+        }
+
+        let mut warnings = Vec::new();
+        if self.traffic.client_ip_header.is_none() {
+            warnings.push(
+                "CLIENT_IP_HEADER is not set; using the TCP peer address as the client IP. \
+                 Behind a load balancer or reverse proxy every request then shares one IP \
+                 (login throttling and rate limits break)"
+                    .to_owned(),
+            );
+        }
+        if !self.admin.cookie_secure {
+            warnings.push(
+                "ADMIN_COOKIE_SECURE=false in a release build; session cookies are sent over http"
+                    .to_owned(),
+            );
+        }
+        for origin in self
+            .public_origins
+            .iter()
+            .chain(&self.admin_origins)
+            .filter(|origin| !origin.starts_with("https://"))
+        {
+            warnings.push(format!("allowed origin is not https: {origin}"));
+        }
+        if self.api_docs {
+            warnings.push(
+                "API_DOCS_ENABLED=true; Swagger UI and the OpenAPI document are public".to_owned(),
+            );
+        }
+        Ok(warnings)
     }
 
     pub fn socket_addr(&self) -> SocketAddr {
@@ -369,4 +425,68 @@ fn origins_env(name: &'static str) -> Result<Vec<String>, ConfigError> {
             Ok(normalized)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release_like() -> Settings {
+        let mut admin = AdminAuthSettings::new("x".repeat(32));
+        admin.cookie_secure = true;
+        Settings {
+            host: IpAddr::from([0, 0, 0, 0]),
+            port: 4040,
+            database_url: "postgres://unused".to_owned(),
+            admin,
+            public_origins: vec!["https://www.example.com".to_owned()],
+            admin_origins: vec!["https://bo.example.com".to_owned()],
+            traffic: TrafficSettings {
+                client_ip_header: Some("x-real-ip".to_owned()),
+                internal_api_key: Some("k".repeat(32)),
+                rate_limit_mode: RateLimitMode::Log,
+            },
+            api_docs: false,
+        }
+    }
+
+    #[test]
+    fn complete_release_settings_pass_without_warnings() {
+        assert!(release_like().check_release().unwrap().is_empty());
+    }
+
+    #[test]
+    fn missing_required_values_stop_a_release_start() {
+        let mut settings = release_like();
+        settings.public_origins.clear();
+        assert!(matches!(
+            settings.check_release(),
+            Err(ConfigError::RequiredInRelease("CORS_ALLOWED_ORIGINS"))
+        ));
+
+        let mut settings = release_like();
+        settings.admin_origins.clear();
+        assert!(matches!(
+            settings.check_release(),
+            Err(ConfigError::RequiredInRelease("ADMIN_ALLOWED_ORIGINS"))
+        ));
+
+        let mut settings = release_like();
+        settings.traffic.internal_api_key = None;
+        assert!(matches!(
+            settings.check_release(),
+            Err(ConfigError::RequiredInRelease("INTERNAL_API_KEY"))
+        ));
+    }
+
+    #[test]
+    fn risky_but_possible_values_only_warn() {
+        let mut settings = release_like();
+        settings.traffic.client_ip_header = None;
+        settings.admin.cookie_secure = false;
+        settings.admin_origins = vec!["http://bo.example.com".to_owned()];
+        settings.api_docs = true;
+        let warnings = settings.check_release().unwrap();
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+    }
 }

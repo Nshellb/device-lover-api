@@ -2,6 +2,8 @@
 
 Rust/Axum + PostgreSQL 기반 API. health, 공개 기기 카탈로그 조회 API와 BO 관리자 API를 제공한다.
 
+운영 배포(API·FO·BO 환경변수, 순서, 되돌리기, 배포 후 확인)는 [배포 가이드](docs/deployment.md)를 본다. release 빌드(Docker 이미지)는 `CORS_ALLOWED_ORIGINS`·`ADMIN_ALLOWED_ORIGINS`·`INTERNAL_API_KEY`·`ADMIN_OTP_ENCRYPTION_KEY`가 비면 시작하지 않는다.
+
 ## Docker로 실행
 
 Docker Desktop을 실행한 뒤 이 디렉터리에서 실행한다.
@@ -98,8 +100,8 @@ FO의 잘못된 기기 경로는 `POST /api/v1/route-misses`로 수집해 `route
 
 | 환경변수 | 필수 | 기본값 | 설명 |
 |---|---|---|---|
-| `CLIENT_IP_HEADER` | 운영 ✅ | - | 클라이언트 IP 헤더(예: `x-real-ip`). 앞단 프록시가 항상 덮어쓰는 헤더만 지정한다. 헤더가 없거나 IP 형식이 아니면 TCP 연결 주소를 쓴다. `X-Forwarded-For`는 보지 않는다. 로그인 시도 제한·접속기록·감사 기록·요청 수 제한이 함께 쓴다. 예전 이름 `ADMIN_CLIENT_IP_HEADER`도 읽는다(경고 로그) |
-| `INTERNAL_API_KEY` | 운영 ✅ | - | FO·BO 서버가 서버 렌더링 때 `X-Internal-Key`로 싣는 값. 맞으면 요청 수 제한에서 뺀다. 32바이트 이상, FO·BO 서버의 `INTERNAL_API_KEY`와 같은 값 |
+| `CLIENT_IP_HEADER` | 운영 ✅ | - | 클라이언트 IP 헤더(예: `x-real-ip`). 앞단 프록시가 항상 덮어쓰는 헤더만 지정한다. 헤더가 없거나 IP 형식이 아니면 TCP 연결 주소를 쓰고 경고 로그를 한 번 남긴다. `X-Forwarded-For`는 보지 않는다. release 빌드에서 비우면 시작 로그에 경고 로그인 시도 제한·접속기록·감사 기록·요청 수 제한이 함께 쓴다. 예전 이름 `ADMIN_CLIENT_IP_HEADER`도 읽는다(경고 로그) |
+| `INTERNAL_API_KEY` | 운영 ✅(release 빌드는 없으면 시작 안 함) | - | FO·BO 서버가 서버 렌더링 때 `X-Internal-Key`로 싣는 값. 맞으면 요청 수 제한에서 뺀다. 32바이트 이상, FO·BO 서버의 `INTERNAL_API_KEY`와 같은 값 |
 | `RATE_LIMIT_MODE` | | `log` | `off`·`log`(초과를 기록만)·`enforce`(429 + `Retry-After`). 그룹별 한도와 전환 절차는 [요청 수 제한 정책](docs/rate-limiting.md) |
 
 ## BO 관리자 인증

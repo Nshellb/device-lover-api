@@ -16,7 +16,9 @@ use crate::routes::{cameras, catalog};
 use crate::state::AppState;
 
 const DEFAULT_PAGE_SIZE: u32 = 30;
-const MAX_PAGE_SIZE: u32 = 100;
+/// 공개 검색 한 번에 줄 수 있는 최대 개수. 카탈로그를 몇 번의 호출로 통째로 받아 가지 못하게
+/// FO 기본값(30)에 맞춘다.
+const MAX_PAGE_SIZE: u32 = 30;
 const CAMERA_MARKET_CODE: &str = "JP";
 
 pub fn router() -> Router<AppState> {
@@ -34,7 +36,7 @@ pub fn router() -> Router<AppState> {
     tag = "catalog",
     params(
         ("q" = Option<String>, Query, description = "Model, brand, alias, or model number"),
-        ("page_size" = Option<u32>, Query, description = "1–100; defaults to 30")
+        ("page_size" = Option<u32>, Query, description = "1–30; defaults to 30")
     ),
     responses(
         (status = 200, body = DeviceListResponse),

@@ -52,14 +52,12 @@ async fn openapi_spec_is_served() {
     assert!(json.get("openapi").is_some());
     assert!(json["paths"].as_object().unwrap().contains_key("/health"));
     for path in [
-        "/api/v1/catalog/schema",
         "/api/v1/devices",
-        "/api/v1/devices/{identifier}",
-        "/api/v1/comparisons",
+        "/api/v1/search",
+        "/api/v1/comparisons/resolved",
         "/api/v1/home",
         "/api/v1/admin/cameras",
         "/api/v1/cameras",
-        "/api/v1/cameras/comparisons",
         "/api/v1/route-misses",
         "/api/v1/admin/route-misses",
         "/api/v1/admin/device-brands",
@@ -67,6 +65,22 @@ async fn openapi_spec_is_served() {
         "/api/v1/popular-devices",
     ] {
         assert!(json["paths"].as_object().unwrap().contains_key(path));
+    }
+    // 공개 목록·상세·비교·스키마 조회는 없앴다(생성 POST만 남음)
+    for path in [
+        "/api/v1/catalog/schema",
+        "/api/v1/devices/{identifier}",
+        "/api/v1/comparisons",
+        "/api/v1/cameras/comparisons",
+    ] {
+        assert!(
+            !json["paths"].as_object().unwrap().contains_key(path),
+            "{path}"
+        );
+    }
+    for path in ["/api/v1/devices", "/api/v1/cameras"] {
+        assert!(json["paths"][path]["get"].is_null(), "{path}");
+        assert!(json["paths"][path]["post"].is_object(), "{path}");
     }
     assert!(json["paths"]["/api/v1/admin/cameras"]["get"].is_object());
     for method in ["post", "put", "patch", "delete"] {

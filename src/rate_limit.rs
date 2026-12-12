@@ -40,8 +40,8 @@ pub enum LimitGroup {
     Comparison,
     /// 인기 목록. 브라우저·FO 캐시로 사용자당 약 5분에 1회.
     Popular,
-    /// FO 브라우저가 쓰지 않는 공개 조회. 카탈로그를 통째로 받아 가는 통로라 엄격하게.
-    Catalog,
+    /// 홈 목록. FO 서버 렌더링(내부 키로 제외)만 쓰므로 외부에서 직접 부르는 요청은 엄격하게.
+    Home,
     /// 선택 기록(POST). 캐시되지 않고, 인기 순위 조작을 막는다.
     DeviceSelection,
     /// 404 경로 기록(POST).
@@ -64,17 +64,7 @@ impl LimitGroup {
             (true, _, "/api/v1/search") => Self::Search,
             (true, _, "/api/v1/comparisons/resolved") => Self::Comparison,
             (true, _, "/api/v1/popular-devices") => Self::Popular,
-            (
-                true,
-                _,
-                "/api/v1/devices"
-                | "/api/v1/devices/{identifier}"
-                | "/api/v1/comparisons"
-                | "/api/v1/cameras"
-                | "/api/v1/cameras/comparisons"
-                | "/api/v1/catalog/schema"
-                | "/api/v1/home",
-            ) => Self::Catalog,
+            (true, _, "/api/v1/home") => Self::Home,
             (_, true, "/api/v1/device-selections") => Self::DeviceSelection,
             (_, true, "/api/v1/route-misses") => Self::RouteMiss,
             (_, true, "/api/v1/admin/auth/login") => Self::AdminLogin,
@@ -88,7 +78,7 @@ impl LimitGroup {
             Self::Search => (20.0, 20.0),
             Self::Comparison => (20.0, 10.0),
             Self::Popular => (10.0, 5.0),
-            Self::Catalog => (10.0, 5.0),
+            Self::Home => (10.0, 5.0),
             Self::DeviceSelection => (10.0, 5.0),
             Self::RouteMiss => (5.0, 3.0),
             Self::AdminLogin => (10.0, 5.0),
@@ -101,7 +91,7 @@ impl LimitGroup {
             Self::Search => "search",
             Self::Comparison => "comparison",
             Self::Popular => "popular",
-            Self::Catalog => "catalog",
+            Self::Home => "home",
             Self::DeviceSelection => "device_selection",
             Self::RouteMiss => "route_miss",
             Self::AdminLogin => "admin_login",
@@ -279,13 +269,10 @@ mod tests {
         let limiter = RateLimiter::default();
         let now = Instant::now();
         for _ in 0..5 {
-            assert_eq!(
-                limiter.check(LimitGroup::Catalog, IP, now),
-                Decision::Allowed
-            );
+            assert_eq!(limiter.check(LimitGroup::Home, IP, now), Decision::Allowed);
         }
         assert!(matches!(
-            limiter.check(LimitGroup::Catalog, IP, now),
+            limiter.check(LimitGroup::Home, IP, now),
             Decision::Limited { .. }
         ));
         // 다른 그룹, 다른 클라이언트는 영향 없음
@@ -294,7 +281,7 @@ mod tests {
             Decision::Allowed
         );
         assert_eq!(
-            limiter.check(LimitGroup::Catalog, OTHER_IP, now),
+            limiter.check(LimitGroup::Home, OTHER_IP, now),
             Decision::Allowed
         );
     }
@@ -303,15 +290,15 @@ mod tests {
     fn full_buckets_are_swept() {
         let limiter = RateLimiter::default();
         let start = Instant::now();
-        limiter.check(LimitGroup::Catalog, IP, start);
-        // Catalog는 5개를 분당 10개로 채우므로 30초면 가득 참. 정리 주기(60초) 뒤 확인.
+        limiter.check(LimitGroup::Home, IP, start);
+        // Home은 5개를 분당 10개로 채우므로 30초면 가득 참. 정리 주기(60초) 뒤 확인.
         limiter.check(
             LimitGroup::Search,
             OTHER_IP,
             start + Duration::from_secs(61),
         );
         let buckets = limiter.buckets.lock().unwrap();
-        assert!(!buckets.by_key.contains_key(&(LimitGroup::Catalog, IP)));
+        assert!(!buckets.by_key.contains_key(&(LimitGroup::Home, IP)));
         assert!(buckets.by_key.contains_key(&(LimitGroup::Search, OTHER_IP)));
     }
 
@@ -322,8 +309,8 @@ mod tests {
             Some(LimitGroup::Search)
         );
         assert_eq!(
-            LimitGroup::of(&Method::GET, "/api/v1/devices/{identifier}"),
-            Some(LimitGroup::Catalog)
+            LimitGroup::of(&Method::GET, "/api/v1/home"),
+            Some(LimitGroup::Home)
         );
         assert_eq!(
             LimitGroup::of(&Method::POST, "/api/v1/admin/auth/login"),
@@ -332,6 +319,8 @@ mod tests {
         // 같은 경로라도 관리자 변경(POST)은 제한하지 않음
         assert_eq!(LimitGroup::of(&Method::POST, "/api/v1/devices"), None);
         assert_eq!(LimitGroup::of(&Method::GET, "/api/v1/admin/devices"), None);
+        // 없앤 공개 목록 경로(지금은 관리자 POST만 있음)
+        assert_eq!(LimitGroup::of(&Method::GET, "/api/v1/devices"), None);
         assert_eq!(LimitGroup::of(&Method::GET, "/health"), None);
     }
 

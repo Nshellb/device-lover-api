@@ -63,8 +63,8 @@ cargo run
 
 ```bash
 curl http://localhost:4040/health
-curl http://localhost:4040/api/v1/catalog/schema
-curl 'http://localhost:4040/api/v1/devices?page_size=20'
+curl http://localhost:4040/api/v1/home
+curl 'http://localhost:4040/api/v1/search?q=eos'
 open http://localhost:4040/swagger-ui
 ```
 

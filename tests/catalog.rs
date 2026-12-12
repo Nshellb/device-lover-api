@@ -62,19 +62,38 @@ async fn public_validation_errors_do_not_require_database_access() {
     let (app, _) = test_app(UNUSED_DATABASE_URL).unwrap();
 
     for uri in [
-        "/api/v1/devices?unknown=1",
-        "/api/v1/devices?category=camera",
-        "/api/v1/devices?page=0",
-        "/api/v1/devices?page=1&page=2",
-        "/api/v1/comparisons",
-        "/api/v1/comparisons?identifiers=a&identifiers=b&identifiers=c&identifiers=d",
+        "/api/v1/search?unknown=1",
+        "/api/v1/search?page_size=0",
+        // 공개 검색 상한(30)
+        "/api/v1/search?page_size=31",
+        "/api/v1/comparisons/resolved",
+        "/api/v1/comparisons/resolved?identifiers=a&identifiers=b&identifiers=c&identifiers=d",
         "/api/v1/home?unexpected=1",
-        "/api/v1/catalog/schema?unexpected=1",
     ] {
         let response = get(&app, uri).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
         let body = response_json(response).await;
         assert_eq!(body["error"]["code"], "validation_error", "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn removed_public_reads_are_not_served() {
+    let (app, _) = test_app(UNUSED_DATABASE_URL).unwrap();
+
+    // 공개 범위 축소로 없앤 조회. 같은 경로에 관리자 POST(생성)가 남은 곳은 405.
+    for (uri, status) in [
+        ("/api/v1/devices", StatusCode::METHOD_NOT_ALLOWED),
+        ("/api/v1/cameras", StatusCode::METHOD_NOT_ALLOWED),
+        ("/api/v1/devices/galaxy-s24", StatusCode::NOT_FOUND),
+        ("/api/v1/comparisons?identifiers=a", StatusCode::NOT_FOUND),
+        (
+            "/api/v1/cameras/comparisons?identifiers=a",
+            StatusCode::NOT_FOUND,
+        ),
+        ("/api/v1/catalog/schema", StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(get(&app, uri).await.status(), status, "{uri}");
     }
 }
 
@@ -104,14 +123,7 @@ async fn catalog_migration_and_empty_responses_work_with_database() {
         .expect("catalog migration should succeed");
     support::ensure_shared_editor(&pool).await;
 
-    let schema_response = get(&app, "/api/v1/catalog/schema").await;
-    assert_eq!(schema_response.status(), StatusCode::OK);
-    let schema = response_json(schema_response).await;
-    assert_eq!(schema["schemaVersion"], 1);
-    assert_eq!(schema["maxComparisonDevices"], 3);
-    assert_eq!(schema["sections"].as_array().unwrap().len(), 6);
-
-    let list_response = get(&app, "/api/v1/devices?page_size=10").await;
+    let list_response = get(&app, "/api/v1/search?page_size=10").await;
     assert_eq!(list_response.status(), StatusCode::OK);
     let list = response_json(list_response).await;
     assert!(list["items"].is_array());

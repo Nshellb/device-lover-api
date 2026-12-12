@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use sqlx::{Postgres, Transaction};
 use unicode_normalization::UnicodeNormalization;
@@ -35,8 +35,8 @@ const CAMERA_FILTER: &str = r#"
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/cameras", get(list_cameras).post(create_camera))
-        .route("/api/v1/cameras/comparisons", get(compare_cameras))
+        // 공개 목록·비교 GET은 두지 않는다(검색·비교 해석이 내부 함수로 부름).
+        .route("/api/v1/cameras", post(create_camera))
         .route(
             "/api/v1/cameras/by-id/{id}",
             get(get_admin_camera_by_id).put(update_camera),
@@ -44,23 +44,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/cameras", get(list_admin_cameras))
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/v1/cameras",
-    tag = "catalog",
-    params(
-        ("q" = Option<String>, Query, description = "Model or brand search, up to 100 characters"),
-        ("series" = Option<String>, Query, description = "Camera series/product line label (free text, exact match)"),
-        ("page" = Option<u32>, Query, description = "1–10000; defaults to 1"),
-        ("page_size" = Option<u32>, Query, description = "1–100; defaults to 30")
-    ),
-    responses(
-        (status = 200, body = CameraListResponse),
-        (status = 400, body = crate::error::ErrorEnvelope),
-        (status = 500, body = crate::error::ErrorEnvelope),
-        (status = 503, body = crate::error::ErrorEnvelope)
-    )
-)]
+/// 검색·비교 해석(routes::search)이 부르는 내부 함수. 외부 HTTP 경로는 없다(공개 범위 축소).
 pub(crate) async fn list_cameras(
     State(state): State<AppState>,
     RawQuery(raw_query): RawQuery,
@@ -147,19 +131,7 @@ async fn load_camera_list(
     })
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/v1/cameras/comparisons",
-    tag = "catalog",
-    params(("identifiers" = Vec<String>, Query, max_items = 3, min_items = 1)),
-    responses(
-        (status = 200, body = CameraComparisonResponse),
-        (status = 400, body = crate::error::ErrorEnvelope),
-        (status = 404, body = crate::error::ErrorEnvelope),
-        (status = 500, body = crate::error::ErrorEnvelope),
-        (status = 503, body = crate::error::ErrorEnvelope)
-    )
-)]
+/// 검색·비교 해석(routes::search)이 부르는 내부 함수. 외부 HTTP 경로는 없다(공개 범위 축소).
 pub(crate) async fn compare_cameras(
     State(state): State<AppState>,
     RawQuery(raw_query): RawQuery,

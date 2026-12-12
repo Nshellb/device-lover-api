@@ -20,11 +20,11 @@ pub use camera::{
     CameraComparisonResponse, CameraListResponse, CameraResponse, CameraWriteRequest,
 };
 pub use catalog::{
-    AliasDetail, AliasInput, CatalogBrand, CatalogSchemaResponse, ColorInput, ComparisonResponse,
-    ConfigurationInput, DeviceColor, DeviceConfiguration, DeviceDetail, DeviceDimension,
-    DeviceListResponse, DeviceMaterial, DevicePower, DeviceSoftware, DeviceSource, DeviceSummary,
-    DeviceWriteRequest, DimensionInput, HomeResponse, MaterialInput, Pagination, PowerInput,
-    SoftwareInput, SourceInput, SpecInput, SpecValue, SpecificationRow, SpecificationSection,
+    AliasDetail, AliasInput, CatalogBrand, ColorInput, ComparisonResponse, ConfigurationInput,
+    DeviceColor, DeviceConfiguration, DeviceDetail, DeviceDimension, DeviceListResponse,
+    DeviceMaterial, DevicePower, DeviceSoftware, DeviceSource, DeviceSummary, DeviceWriteRequest,
+    DimensionInput, HomeResponse, MaterialInput, Pagination, PowerInput, SoftwareInput,
+    SourceInput, SpecInput, SpecValue, SpecificationRow, SpecificationSection,
 };
 pub use popularity::{DeviceSelectionRequest, PopularDeviceSummary, PopularDevicesResponse};
 pub use route_miss::{RouteMissCreateRequest, RouteMissSummary, RouteMissSummaryResponse};

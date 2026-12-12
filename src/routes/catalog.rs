@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{FixedOffset, NaiveDate, Utc};
 use sqlx::error::ErrorKind;
@@ -13,13 +13,12 @@ use crate::admin_auth::AdminAuth;
 use crate::catalog::{
     MAX_COMPARISON_DEVICES, SCHEMA_VERSION, expand_search_synonyms, normalize_route_identifier,
     normalize_search_term, search_keys, spec_keys_are_valid, spec_keys_for_category,
-    specification_sections,
 };
 use crate::dto::{
-    AliasDetail, AliasInput, CatalogBrand, CatalogSchemaResponse, ComparisonResponse, DeviceColor,
-    DeviceConfiguration, DeviceDetail, DeviceDimension, DeviceListResponse, DeviceMaterial,
-    DevicePower, DeviceSoftware, DeviceSource, DeviceSummary, DeviceWriteRequest, HomeResponse,
-    Pagination, SourceInput, SpecValue,
+    AliasDetail, AliasInput, CatalogBrand, ComparisonResponse, DeviceColor, DeviceConfiguration,
+    DeviceDetail, DeviceDimension, DeviceListResponse, DeviceMaterial, DevicePower, DeviceSoftware,
+    DeviceSource, DeviceSummary, DeviceWriteRequest, HomeResponse, Pagination, SourceInput,
+    SpecValue,
 };
 use crate::error::{ApiResult, AppError};
 use crate::models::{
@@ -71,9 +70,8 @@ const PUBLIC_DEVICE_SELECT: &str = r#"
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/catalog/schema", get(get_catalog_schema))
-        .route("/api/v1/devices", get(list_devices).post(create_device))
-        .route("/api/v1/devices/{identifier}", get(get_device))
+        // 공개 목록·상세·비교·스키마 GET은 두지 않는다(FO는 search·comparisons/resolved·home만 씀).
+        .route("/api/v1/devices", post(create_device))
         .route(
             "/api/v1/devices/by-id/{id}",
             get(get_admin_device).put(update_device),
@@ -82,71 +80,12 @@ pub fn router() -> Router<AppState> {
             "/api/v1/devices/by-slug/{slug}",
             get(get_admin_device_by_slug),
         )
-        .route("/api/v1/comparisons", get(get_comparison))
         .route("/api/v1/home", get(get_home))
         .route("/api/v1/admin/devices", get(list_admin_devices))
         .route("/api/v1/admin/device-brands", get(list_admin_device_brands))
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/v1/catalog/schema",
-    tag = "catalog",
-    responses(
-        (status = 200, body = CatalogSchemaResponse),
-        (status = 400, body = crate::error::ErrorEnvelope),
-        (status = 500, body = crate::error::ErrorEnvelope),
-        (status = 503, body = crate::error::ErrorEnvelope)
-    )
-)]
-pub(crate) async fn get_catalog_schema(
-    State(state): State<AppState>,
-    RawQuery(raw_query): RawQuery,
-) -> ApiResult<Json<CatalogSchemaResponse>> {
-    reject_query_parameters(raw_query.as_deref())?;
-    let as_of = korean_today();
-    let brands = sqlx::query_as::<_, (String, String)>(&format!(
-        r#"
-        SELECT DISTINCT pd.brand_slug, pd.brand
-          FROM ({PUBLIC_DEVICE_SELECT}) pd
-         ORDER BY pd.brand_slug
-        "#
-    ))
-    .bind(as_of)
-    .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .map(|(slug, name)| CatalogBrand { slug, name })
-    .collect();
-
-    Ok(Json(CatalogSchemaResponse {
-        schema_version: SCHEMA_VERSION,
-        category: "smartphone",
-        max_comparison_devices: MAX_COMPARISON_DEVICES as u8,
-        brands,
-        sections: specification_sections(),
-    }))
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/v1/devices",
-    tag = "catalog",
-    params(
-        ("q" = Option<String>, Query),
-        ("category" = Option<String>, Query),
-        ("brand" = Option<String>, Query),
-        ("page" = Option<u32>, Query),
-        ("page_size" = Option<u32>, Query),
-        ("sort" = Option<String>, Query)
-    ),
-    responses(
-        (status = 200, body = DeviceListResponse),
-        (status = 400, body = crate::error::ErrorEnvelope),
-        (status = 500, body = crate::error::ErrorEnvelope),
-        (status = 503, body = crate::error::ErrorEnvelope)
-    )
-)]
+/// 검색·비교 해석(routes::search)이 부르는 내부 함수. 외부 HTTP 경로는 없다(공개 범위 축소).
 pub(crate) async fn list_devices(
     State(state): State<AppState>,
     RawQuery(raw_query): RawQuery,
@@ -236,49 +175,7 @@ pub(crate) async fn list_devices(
     }))
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/v1/devices/{identifier}",
-    tag = "catalog",
-    params(("identifier" = String, Path)),
-    responses(
-        (status = 200, body = DeviceDetail),
-        (status = 400, body = crate::error::ErrorEnvelope),
-        (status = 404, body = crate::error::ErrorEnvelope),
-        (status = 500, body = crate::error::ErrorEnvelope),
-        (status = 503, body = crate::error::ErrorEnvelope)
-    )
-)]
-pub(crate) async fn get_device(
-    State(state): State<AppState>,
-    Path(identifier): Path<String>,
-    RawQuery(raw_query): RawQuery,
-) -> ApiResult<Json<DeviceDetail>> {
-    reject_query_parameters(raw_query.as_deref())?;
-    let route_key = normalize_route_identifier(&identifier)?;
-    let as_of = korean_today();
-    let mut transaction = repeatable_read(&state).await?;
-    let id = resolve_identifier(&mut transaction, as_of, &route_key)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    let mut details = load_details(&mut transaction, as_of, &[id]).await?;
-    transaction.commit().await?;
-    Ok(Json(details.pop().ok_or(AppError::Internal)?))
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/v1/comparisons",
-    tag = "catalog",
-    params(("identifiers" = Vec<String>, Query, max_items = 3, min_items = 1)),
-    responses(
-        (status = 200, body = ComparisonResponse),
-        (status = 400, body = crate::error::ErrorEnvelope),
-        (status = 404, body = crate::error::ErrorEnvelope),
-        (status = 500, body = crate::error::ErrorEnvelope),
-        (status = 503, body = crate::error::ErrorEnvelope)
-    )
-)]
+/// 검색·비교 해석(routes::search)이 부르는 내부 함수. 외부 HTTP 경로는 없다(공개 범위 축소).
 pub(crate) async fn get_comparison(
     State(state): State<AppState>,
     RawQuery(raw_query): RawQuery,
@@ -1293,25 +1190,6 @@ async fn repeatable_read(state: &AppState) -> ApiResult<Transaction<'_, Postgres
         .execute(&mut *transaction)
         .await?;
     Ok(transaction)
-}
-
-async fn resolve_identifier(
-    transaction: &mut Transaction<'_, Postgres>,
-    as_of: NaiveDate,
-    route_key: &str,
-) -> ApiResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar::<_, Uuid>(&format!(
-        r#"
-        SELECT pd.id
-          FROM ({PUBLIC_DEVICE_SELECT}) pd
-          JOIN device_identifiers di ON di.device_id = pd.id
-         WHERE di.route_key = $2
-        "#
-    ))
-    .bind(as_of)
-    .bind(route_key)
-    .fetch_optional(&mut **transaction)
-    .await?)
 }
 
 async fn resolve_identifiers(

@@ -22,13 +22,7 @@ pub const NO_STORE: &str = "no-store";
 
 /// 인증 없이 응답이 요청자와 무관한 GET만 넣는다(관리자 조회는 넣지 않음).
 const CATALOG_PATHS: &[&str] = &[
-    "/api/v1/catalog/schema",
-    "/api/v1/devices",
-    "/api/v1/devices/{identifier}",
-    "/api/v1/comparisons",
     "/api/v1/comparisons/resolved",
-    "/api/v1/cameras",
-    "/api/v1/cameras/comparisons",
     "/api/v1/search",
     "/api/v1/home",
 ];
@@ -73,7 +67,7 @@ mod tests {
         let ok = StatusCode::OK;
         assert_eq!(policy(&Method::GET, Some("/api/v1/search"), ok), CATALOG);
         assert_eq!(
-            policy(&Method::HEAD, Some("/api/v1/devices/{identifier}"), ok),
+            policy(&Method::HEAD, Some("/api/v1/comparisons/resolved"), ok),
             CATALOG
         );
         assert_eq!(

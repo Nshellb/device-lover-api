@@ -33,7 +33,7 @@ BO:          캐시 없음(브라우저·서버 모두 no-store) → API → DB
 
 | 정책 | 경로 | 값 |
 |---|---|---|
-| `CATALOG` | `catalog/schema`, `devices`, `devices/{identifier}`, `comparisons`, `comparisons/resolved`, `cameras`, `cameras/comparisons`, `search`, `home` | `public, max-age=60, s-maxage=300, stale-while-revalidate=60` |
+| `CATALOG` | `search`, `comparisons/resolved`, `home` | `public, max-age=60, s-maxage=300, stale-while-revalidate=60` |
 | `POPULAR` | `popular-devices` | `public, max-age=300, s-maxage=300, stale-while-revalidate=60` |
 | `NO_STORE` | 그 밖의 모든 응답(관리자·인증·POST·오류·404·408·Swagger) | `no-store` |
 
@@ -67,7 +67,7 @@ BO:          캐시 없음(브라우저·서버 모두 no-store) → API → DB
 - 기본값:
   - 창 포커스 때 다시 요청하지 않는다.
   - 재시도는 네트워크 오류·5xx만 1회 한다. 4xx는 재시도하지 않는다(요청 수 제한의 429에서 요청이 불어나지 않게).
-- 검색은 250ms debounce 뒤의 검색어만 키로 쓴다. 새 검색어를 받는 동안에는 이전 결과를 보여준다.
+- 검색은 300ms debounce 뒤의 정규화한 검색어만 키로 쓴다. 정규화는 대소문자·연속 공백을 합치고, 끝에 붙은 조합 중인 한글 자모를 뗀다(`갤ㄹ` → `갤`, `ㄱ` → 인기 목록). 새 검색어를 받는 동안에는 이전 결과를 보여준다.
 - 비교 기기에서 404(한 카테고리로 해석되지 않음)는 빈 결과로 캐시한다. 그 밖의 실패는 캐시하지 않는다.
 - 선택 기록·404 경로 기록(POST)은 `keepalive` 단발 전송이라 쿼리 캐시를 쓰지 않는다.
 

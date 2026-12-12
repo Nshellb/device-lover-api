@@ -212,6 +212,8 @@ unknown은 `정보 없음`, not_disclosed는 `공식 미공개`, not_applicable�
 
 새 카탈로그만 `/api/v1`을 사용한다. 기존 `/users`, `/auth/login`, `/health`는 유지한다. 공개 조회는 JWT가 필요 없다. query는 snake_case, JSON은 camelCase다. 미지원 query key와 중복 scalar query는 400이다.
 
+> 현재: 아래 공개 GET 중 `home`만 남아 있다. `catalog/schema`·`devices`·`devices/{identifier}`·`comparisons`는 공개 범위 축소로 없앴고, FO는 `search`·`comparisons/resolved`를 쓴다. [요청 수 제한 정책](rate-limiting.md#공개-범위) 참고.
+
 | 메서드·경로 | 입력 | 성공 응답 |
 | --- | --- | --- |
 | GET /api/v1/catalog/schema | 없음 | schemaVersion:1, category, 최대 비교 3, 공개 brands, 6개 sections/rows |

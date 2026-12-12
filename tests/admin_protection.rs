@@ -179,14 +179,10 @@ async fn fo_public_endpoints_stay_open() {
     let app = test_app();
     // 쿼리·본문 검증에서 400이 나면 인증 없이 핸들러까지 간 것이다(DB 불필요).
     for (method, uri) in [
-        (Method::GET, "/api/v1/devices?unknown=1"),
-        (Method::GET, "/api/v1/devices/galaxy-s24?unknown=1"),
+        (Method::GET, "/api/v1/search?unknown=1"),
         (Method::GET, "/api/v1/home?unknown=1"),
-        (Method::GET, "/api/v1/comparisons"),
-        (Method::GET, "/api/v1/cameras?unknown=1"),
-        (Method::GET, "/api/v1/cameras/comparisons"),
+        (Method::GET, "/api/v1/comparisons/resolved"),
         (Method::GET, "/api/v1/popular-devices?unknown=1"),
-        (Method::GET, "/api/v1/catalog/schema?unknown=1"),
         (Method::POST, "/api/v1/device-selections"),
         (Method::POST, "/api/v1/route-misses"),
     ] {

@@ -6,16 +6,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CatalogSchemaResponse {
-    pub schema_version: u8,
-    pub category: &'static str,
-    pub max_comparison_devices: u8,
-    pub brands: Vec<CatalogBrand>,
-    pub sections: Vec<SpecificationSection>,
-}
-
-#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CatalogBrand {
     pub slug: String,
     pub name: String,

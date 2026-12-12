@@ -178,7 +178,6 @@ async fn camera_seed_filtering_and_pagination_work_with_database() {
     support::ensure_shared_editor(&pool).await;
 
     let all = get_json(&app, "/api/v1/admin/cameras").await;
-    assert_eq!(get_json(&app, "/api/v1/cameras").await, all);
     let items = all["items"].as_array().unwrap();
     assert_eq!(
         all["pagination"],
@@ -298,7 +297,7 @@ async fn camera_seed_filtering_and_pagination_work_with_database() {
 
     let comparison = get_json(
         &app,
-        "/api/v1/cameras/comparisons?identifiers=canon-eos-90d&identifiers=canon-eos-5d",
+        "/api/v1/comparisons/resolved?identifiers=canon-eos-90d&identifiers=canon-eos-5d",
     )
     .await;
     assert_eq!(
@@ -310,8 +309,8 @@ async fn camera_seed_filtering_and_pagination_work_with_database() {
     assert_eq!(comparison["devices"][1]["name"], "EOS 5D");
 
     for uri in [
-        "/api/v1/cameras/comparisons?identifiers=canon-eos-90d&identifiers=canon-eos-90d",
-        "/api/v1/cameras/comparisons?identifiers=canon-eos-90d&identifiers=galaxy-s24",
+        "/api/v1/comparisons/resolved?identifiers=canon-eos-90d&identifiers=canon-eos-90d",
+        "/api/v1/comparisons/resolved?identifiers=canon-eos-90d&identifiers=galaxy-s24",
     ] {
         let response = send(&app, Method::GET, uri).await;
         assert!(
@@ -324,7 +323,7 @@ async fn camera_seed_filtering_and_pagination_work_with_database() {
     }
 
     // Adding camera rows must not publish them in the existing device catalog.
-    let public = get_json(&app, "/api/v1/devices").await;
+    let public = get_json(&app, "/api/v1/admin/devices?page_size=100").await;
     assert!(
         public["items"]
             .as_array()

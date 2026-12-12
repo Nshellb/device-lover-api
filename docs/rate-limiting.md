@@ -11,16 +11,33 @@
   - 수집 POST(캐시 안 됨)
 - 앞단에 CDN·WAF를 두면 그쪽 제한이 1차 방어가 되고, API 제한은 그 뒤를 받친다.
 
+## 공개 범위
+
+공개 조회는 FO가 실제로 쓰는 것만 둔다. 공개 경로가 적을수록 카탈로그를 통째로 받아 가는 통로가 줄어든다.
+
+| 공개 조회 | 쓰는 곳 |
+|---|---|
+| `GET /api/v1/search` (`page_size` 1~30, 기본 30) | FO 브라우저 검색 |
+| `GET /api/v1/popular-devices` | FO 브라우저 검색(빈 검색어) |
+| `GET /api/v1/comparisons/resolved` | FO 브라우저·서버 렌더링 비교 |
+| `GET /api/v1/home` | FO 서버 렌더링 |
+
+- **없앤 공개 조회:** `GET` `devices`, `devices/{identifier}`, `comparisons`, `cameras`, `cameras/comparisons`, `catalog/schema`. FO·BO 어디서도 HTTP로 부르지 않았다.
+  - 검색·비교 해석은 이 조회들을 Rust 함수로 직접 부르므로 영향이 없다.
+  - `devices`·`cameras` 경로에는 관리자 생성(POST)만 남아 GET은 405, 나머지는 404다.
+  - 다시 열어야 하면 라우터·OpenAPI 등록·제한 그룹·캐시 목록을 함께 되돌린다.
+- **검색 `page_size` 상한 30:** 예전 100에서 낮췄다. FO는 기본값 30을 쓴다.
+
 ## 그룹별 한도
 
 토큰 버킷 방식이다. `순간 허용`만큼 한꺼번에 받고, 그 뒤로는 `분당 평균` 속도로 채워진다. 그룹마다, 클라이언트마다 따로 센다.
 
 | 그룹 | 경로 | 분당 평균 | 순간 허용 | 근거 |
 |---|---|---|---|---|
-| `search` | `GET /api/v1/search` | 20 | 20 | 처음 치는 검색어만 온다(FO 5분 캐시). 한글 조합 중간 상태까지 생각해 순간 허용을 넉넉히 |
+| `search` | `GET /api/v1/search` | 20 | 20 | 처음 치는 검색어만 온다(FO 5분 캐시, 300ms debounce, 조합 중 자모는 떼고 보냄). 빠르게 고쳐 치는 경우를 생각해 순간 허용을 넉넉히 |
 | `comparison` | `GET /api/v1/comparisons/resolved` | 20 | 10 | 처음 여는 비교만 온다(FO 5분 캐시) |
 | `popular` | `GET /api/v1/popular-devices` | 10 | 5 | 브라우저·FO 캐시로 사용자당 약 5분에 1회 |
-| `catalog` | `GET` `devices`, `devices/{identifier}`, `comparisons`, `cameras`, `cameras/comparisons`, `catalog/schema`, `home` | 10 | 5 | FO 브라우저가 쓰지 않는 조회(`home`은 FO 서버 렌더링만 씀). 카탈로그를 통째로 받아 가는 통로라 엄격하게 |
+| `home` | `GET /api/v1/home` | 10 | 5 | FO 서버 렌더링만 쓴다(내부 키로 제외). 외부에서 직접 부르는 요청은 엄격하게 |
 | `device_selection` | `POST /api/v1/device-selections` | 10 | 5 | 캐시되지 않고, 인기 순위 조작을 막는다 |
 | `route_miss` | `POST /api/v1/route-misses` | 5 | 3 | 캐시되지 않음 |
 | `admin_login` | `POST /api/v1/admin/auth/login` | 10 | 5 | 실패 횟수 제한(IP·계정별)과 별도로 빠른 대입을 막는다 |
@@ -85,7 +102,4 @@
 
 ## 아직 하지 않은 것
 
-- 공개 검색의 `page_size` 상한 낮추기(100 → 30)
-- `catalog` 그룹 경로를 내부 전용으로 돌리거나 없애기. 외부 사용처 확인이 필요하다.
-- FO 검색 요청 줄이기: 한글 조합 중 검색 생략, debounce 300ms
 - CDN·WAF의 경로별 제한과 봇 차단

@@ -15,7 +15,8 @@ use crate::admin_auth::{
     read_cookie, require_allowed_origin, session_cookies,
 };
 use crate::dto::{
-    AdminChangePasswordRequest, AdminLoginRequest, AdminMeResponse, AdminSessionResponse,
+    AdminChangePasswordRequest, AdminLoginRequest, AdminMeResponse, AdminOtpDisableRequest,
+    AdminOtpEnableRequest, AdminOtpEnabledResponse, AdminOtpSetupResponse, AdminSessionResponse,
 };
 use crate::error::{ApiResult, AppError};
 use crate::extract::AppJson;
@@ -28,7 +29,7 @@ use crate::state::AppState;
     request_body = AdminLoginRequest,
     responses(
         (status = 200, description = "Login succeeded. Sets the bo_at and bo_rt httpOnly cookies", body = AdminSessionResponse),
-        (status = 401, description = "Invalid credentials or disabled account", body = crate::error::ErrorEnvelope),
+        (status = 401, description = "Invalid credentials or disabled account (`unauthorized`); password correct but OTP needed (`otp_required`); OTP or recovery code wrong (`invalid_otp`)", body = crate::error::ErrorEnvelope),
         (status = 403, description = "Origin not allowed", body = crate::error::ErrorEnvelope),
         (status = 423, description = "Locked after repeated failures", body = crate::error::ErrorEnvelope),
         (status = 429, description = "Too many login attempts", body = crate::error::ErrorEnvelope)
@@ -44,7 +45,14 @@ pub(crate) async fn login(
     if headers.contains_key(ORIGIN) {
         require_allowed_origin(&state.settings.admin_origins, &Method::POST, &headers)?;
     }
-    let tokens = admin_auth::login(&state, &request.login_id, &request.password, &meta).await?;
+    let tokens = admin_auth::login(
+        &state,
+        &request.login_id,
+        &request.password,
+        request.otp.as_deref(),
+        &meta,
+    )
+    .await?;
     session_response(&state, &tokens)
 }
 
@@ -219,6 +227,79 @@ pub(crate) async fn change_password(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/me/otp/setup",
+    tag = "admin-auth",
+    security(("admin_bearer" = []), ("admin_cookie" = [])),
+    responses(
+        (status = 200, description = "New secret pending confirmation. Show the QR, then confirm with /otp/enable", body = AdminOtpSetupResponse),
+        (status = 401, body = crate::error::ErrorEnvelope),
+        (status = 403, description = "Password change required first", body = crate::error::ErrorEnvelope),
+        (status = 409, description = "Already enabled; disable first", body = crate::error::ErrorEnvelope)
+    )
+)]
+pub(crate) async fn begin_otp_setup(
+    State(state): State<AppState>,
+    session: AdminSession,
+) -> ApiResult<Json<AdminOtpSetupResponse>> {
+    Ok(Json(admin_auth::begin_otp_setup(&state, &session).await?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/me/otp/enable",
+    tag = "admin-auth",
+    security(("admin_bearer" = []), ("admin_cookie" = [])),
+    request_body = AdminOtpEnableRequest,
+    responses(
+        (status = 200, description = "Enabled. Recovery codes are shown only here. Other sessions revoked; refresh to clear the setup flag", body = AdminOtpEnabledResponse),
+        (status = 400, description = "Code wrong or setup expired", body = crate::error::ErrorEnvelope),
+        (status = 401, body = crate::error::ErrorEnvelope),
+        (status = 409, description = "Already enabled or setup restarted elsewhere", body = crate::error::ErrorEnvelope)
+    )
+)]
+pub(crate) async fn enable_otp(
+    State(state): State<AppState>,
+    session: AdminSession,
+    meta: ClientMeta,
+    AppJson(request): AppJson<AdminOtpEnableRequest>,
+) -> ApiResult<Json<AdminOtpEnabledResponse>> {
+    Ok(Json(
+        admin_auth::enable_otp(&state, &session, &request.code, &meta).await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/me/otp/disable",
+    tag = "admin-auth",
+    security(("admin_bearer" = []), ("admin_cookie" = [])),
+    request_body = AdminOtpDisableRequest,
+    responses(
+        (status = 204, description = "Disabled (owners must set it up again before other APIs)"),
+        (status = 400, description = "Password or code wrong", body = crate::error::ErrorEnvelope),
+        (status = 401, body = crate::error::ErrorEnvelope),
+        (status = 429, description = "Too many failed attempts", body = crate::error::ErrorEnvelope)
+    )
+)]
+pub(crate) async fn disable_otp(
+    State(state): State<AppState>,
+    session: AdminSession,
+    meta: ClientMeta,
+    AppJson(request): AppJson<AdminOtpDisableRequest>,
+) -> ApiResult<StatusCode> {
+    admin_auth::disable_otp(
+        &state,
+        &session,
+        &request.current_password,
+        &request.code,
+        &meta,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/admin/auth/login", post(login))
@@ -230,6 +311,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/auth/dev-login", post(dev_login))
         .route("/api/v1/admin/me", get(me))
         .route("/api/v1/admin/me/password", post(change_password))
+        .route("/api/v1/admin/me/otp/setup", post(begin_otp_setup))
+        .route("/api/v1/admin/me/otp/enable", post(enable_otp))
+        .route("/api/v1/admin/me/otp/disable", post(disable_otp))
 }
 
 async fn rotate(

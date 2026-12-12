@@ -14,6 +14,19 @@ pub struct AdminUserRow {
     pub must_change_password: bool,
     pub locked_until: Option<DateTime<Utc>>,
     pub last_login_at: Option<DateTime<Utc>>,
+    /// AES-256-GCM 암호문(admin_auth::otp). 등록 전이면 None.
+    pub otp_secret: Option<Vec<u8>>,
+    pub otp_enabled_at: Option<DateTime<Utc>>,
+    pub otp_pending_secret: Option<Vec<u8>>,
+    pub otp_pending_created_at: Option<DateTime<Utc>>,
+}
+
+impl AdminUserRow {
+    /// owner는 OTP 등록이 강제된다. 등록 전이면 화면·API가 등록으로 보낸다.
+    /// `owner_otp_required`는 AdminAuthSettings 값(운영은 항상 true).
+    pub fn otp_setup_required(&self, owner_otp_required: bool) -> bool {
+        owner_otp_required && self.role == "owner" && self.otp_enabled_at.is_none()
+    }
 }
 
 #[derive(sqlx::FromRow, Debug, Clone)]

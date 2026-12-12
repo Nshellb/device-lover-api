@@ -49,6 +49,7 @@ pub enum AuditAction {
     AccountDisabled,
     AccountEnabled,
     AccountRecovered,
+    OtpReset,
 }
 
 impl AuditAction {
@@ -61,6 +62,7 @@ impl AuditAction {
             Self::AccountDisabled => "account_disabled",
             Self::AccountEnabled => "account_enabled",
             Self::AccountRecovered => "account_recovered",
+            Self::OtpReset => "otp_reset",
         }
     }
 }

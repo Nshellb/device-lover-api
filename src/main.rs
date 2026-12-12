@@ -56,7 +56,8 @@ const ADMIN_RECOVER_USAGE: &str = "\
 사용법: device-lover-api admin-recover <아이디> [--make-owner]
 
 BO에 들어갈 수 있는 오너가 없을 때 서버 콘솔에서 계정을 복구한다.
-계정을 활성화하고 잠금을 풀고 새 임시 비밀번호를 발급한다(기존 로그인은 모두 종료).
+계정을 활성화하고 잠금을 풀고 2단계 인증(OTP)을 지우고 새 임시 비밀번호를 발급한다
+(기존 로그인은 모두 종료. 오너는 다음 로그인 때 OTP를 다시 등록한다).
 --make-owner를 주면 오너 권한으로 올린다. DATABASE_URL만 있으면 된다.";
 
 /// `admin-recover` 하위 명령. 종료 코드를 돌려준다.

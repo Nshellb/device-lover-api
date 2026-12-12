@@ -7,6 +7,7 @@ use uuid::Uuid;
 use serde_json::json;
 
 use super::audit::{self, AuditAction, AuditActor};
+use super::otp;
 use super::{AdminRole, normalize_login_id, validate_login_id, validate_password};
 use crate::auth::hash_password;
 use crate::dto::{
@@ -37,12 +38,14 @@ struct AdminAccountRow {
     created_by_login_id: Option<String>,
     disabled_at: Option<DateTime<Utc>>,
     disabled_by_login_id: Option<String>,
+    otp_enabled: bool,
 }
 
 const ACCOUNT_SELECT: &str = "
     SELECT a.id, a.login_id, a.name, a.email, a.role, a.status, a.must_change_password,
            a.locked_until, a.last_login_at, a.created_at, c.login_id AS created_by_login_id,
-           a.disabled_at, d.login_id AS disabled_by_login_id
+           a.disabled_at, d.login_id AS disabled_by_login_id,
+           a.otp_enabled_at IS NOT NULL AS otp_enabled
     FROM admin_users a
     LEFT JOIN admin_users c ON c.id = a.created_by
     LEFT JOIN admin_users d ON d.id = a.disabled_by";
@@ -64,6 +67,7 @@ impl AdminAccountRow {
             created_by_login_id: self.created_by_login_id,
             disabled_at: self.disabled_at,
             disabled_by_login_id: self.disabled_by_login_id,
+            otp_enabled: self.otp_enabled,
         })
     }
 }
@@ -304,6 +308,43 @@ pub async fn unlock_account(
     get_account(state, target_id).await
 }
 
+/// 다른 계정의 OTP를 지운다(휴대폰 분실 등). 대상의 세션은 모두 폐기되고, 다음 로그인은
+/// 비밀번호만으로 된다. 대상이 owner면 로그인 직후 다시 등록해야 한다.
+/// 본인 OTP는 /api/v1/admin/me/otp/disable로 지운다.
+pub async fn reset_otp(
+    state: &AppState,
+    actor: &AuditActor,
+    target_id: Uuid,
+) -> Result<AdminAccountResponse, AppError> {
+    if actor.admin_id == Some(target_id) {
+        return Err(AppError::Validation(
+            "use /api/v1/admin/me/otp/disable to remove your own two-factor authentication".into(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+    let was_enabled: bool = sqlx::query_scalar(
+        "SELECT otp_enabled_at IS NOT NULL FROM admin_users WHERE id = $1 FOR UPDATE",
+    )
+    .bind(target_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    otp::clear_otp(&mut tx, target_id).await?;
+    revoke_all_sessions(&mut tx, target_id, "otp_reset").await?;
+    audit::record(
+        &mut *tx,
+        actor,
+        AuditAction::OtpReset,
+        target_id,
+        json!({ "wasEnabled": was_enabled }),
+    )
+    .await?;
+    tx.commit().await?;
+
+    get_account(state, target_id).await
+}
+
 /// 계정 비활성화(BO의 "삭제"). 행은 남겨 생성자·접속 기록을 보존하고, 세션은 모두 폐기해
 /// 다음 요청부터 막힌다(AdminSession이 매 요청 계정 상태를 확인). 로그인·갱신도 거절된다.
 /// - 본인 계정은 비활성화할 수 없다.
@@ -432,6 +473,8 @@ pub async fn recover_account(
     };
 
     revoke_all_sessions(&mut tx, id, "recovered").await?;
+    // 휴대폰을 잃었거나 OTP 암호화 키가 바뀐 경우도 이 명령으로 푼다. owner면 다시 등록하게 된다.
+    otp::clear_otp(&mut tx, id).await?;
     sqlx::query(
         "INSERT INTO admin_login_events (admin_user_id, login_id, event, user_agent)
          VALUES ($1, $2, 'account_recovered', 'admin-recover CLI')",

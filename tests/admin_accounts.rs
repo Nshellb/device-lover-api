@@ -32,7 +32,7 @@ async fn connected_test_app() -> Option<(Router, PgPool)> {
         host: [0, 0, 0, 0].into(),
         port: 0,
         database_url: database_url.clone(),
-        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
+        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()).without_owner_otp(),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
         api_docs: false,
@@ -160,7 +160,8 @@ fn app_for(database_url: &str, pool: PgPool) -> Router {
         host: [0, 0, 0, 0].into(),
         port: 0,
         database_url: database_url.to_owned(),
-        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()),
+        // OTP 흐름은 tests/admin_otp.rs. 여기서는 비밀번호 로그인만으로 owner API를 쓴다.
+        admin: AdminAuthSettings::new(ADMIN_JWT_SECRET.to_owned()).without_owner_otp(),
         public_origins: Vec::new(),
         admin_origins: vec!["http://bo.test".to_owned()],
         api_docs: false,

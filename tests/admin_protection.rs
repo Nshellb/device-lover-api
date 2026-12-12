@@ -281,6 +281,7 @@ async fn session_and_account_changes_apply_to_the_next_request() {
         victim.session_id,
         AdminRole::Owner,
         false,
+        false,
     )
     .unwrap()
     .0;

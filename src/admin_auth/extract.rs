@@ -13,14 +13,16 @@ use crate::state::AppState;
 
 const MAX_USER_AGENT_CHARS: usize = 512;
 
-/// 유효한 관리자 AT + 살아 있는 세션·활성 계정. 비밀번호 변경이 필요한 상태도 통과시킨다.
-/// 내 정보 조회·비밀번호 변경처럼 그 상태에서도 열려 있어야 하는 API에만 쓴다.
+/// 유효한 관리자 AT + 살아 있는 세션·활성 계정. 비밀번호 변경·OTP 등록이 필요한 상태도
+/// 통과시킨다. 내 정보·비밀번호 변경·OTP 등록처럼 그 상태에서도 열려 있어야 하는 API에만 쓴다.
 #[derive(Clone, Copy, Debug)]
 pub struct AdminSession {
     pub admin_id: Uuid,
     pub session_id: Uuid,
     pub role: AdminRole,
     pub must_change_password: bool,
+    /// owner인데 OTP를 아직 등록하지 않았다.
+    pub otp_setup_required: bool,
 }
 
 impl FromRequestParts<AppState> for AdminSession {
@@ -49,30 +51,35 @@ impl FromRequestParts<AppState> for AdminSession {
         // AT 서명만 믿지 않고 세션·계정 상태를 매 요청 확인한다. 세션 폐기(로그아웃·권한 변경·
         // 비밀번호 초기화)와 계정 비활성화가 AT 만료(최대 15분)를 기다리지 않고 바로 반영되고,
         // 권한·비밀번호 변경 필요 여부도 토큰 값이 아닌 현재 DB 값을 쓴다.
-        let (role, must_change_password): (String, bool) = sqlx::query_as(
-            "SELECT u.role, u.must_change_password
+        let (role, must_change_password, otp_setup_required): (String, bool, bool) =
+            sqlx::query_as(
+                "SELECT u.role, u.must_change_password,
+                    ($3 AND u.role = 'owner' AND u.otp_enabled_at IS NULL)
              FROM admin_sessions s
              JOIN admin_users u ON u.id = s.admin_user_id
              WHERE s.id = $1 AND s.admin_user_id = $2
                AND s.revoked_at IS NULL AND s.absolute_expires_at > now()
                AND u.status = 'active'",
-        )
-        .bind(claims.sid)
-        .bind(claims.sub)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::Unauthorized)?;
+            )
+            .bind(claims.sid)
+            .bind(claims.sub)
+            .bind(state.settings.admin.owner_otp_required)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or(AppError::Unauthorized)?;
 
         Ok(Self {
             admin_id: claims.sub,
             session_id: claims.sid,
             role: AdminRole::parse(&role).ok_or(AppError::Internal)?,
             must_change_password,
+            otp_setup_required,
         })
     }
 }
 
-/// 일반 관리자 API용. 비밀번호 변경이 필요한 계정은 403 `password_change_required`.
+/// 일반 관리자 API용. 비밀번호 변경이 필요한 계정은 403 `password_change_required`,
+/// OTP를 등록하지 않은 owner는 403 `otp_setup_required`.
 #[derive(Clone, Copy, Debug)]
 pub struct AdminAuth(pub AdminSession);
 
@@ -86,6 +93,9 @@ impl FromRequestParts<AppState> for AdminAuth {
         let session = AdminSession::from_request_parts(parts, state).await?;
         if session.must_change_password {
             return Err(AppError::PasswordChangeRequired);
+        }
+        if session.otp_setup_required {
+            return Err(AppError::OtpSetupRequired);
         }
 
         Ok(Self(session))

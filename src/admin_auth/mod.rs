@@ -10,6 +10,7 @@ mod audit;
 mod bootstrap;
 mod cookie;
 mod extract;
+mod otp;
 mod password;
 mod service;
 mod token;
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 pub use accounts::{
     RecoveredAccount, create_account, disable_account, enable_account, get_account, list_accounts,
-    recover_account, reset_password, unlock_account, update_account,
+    recover_account, reset_otp, reset_password, unlock_account, update_account,
 };
 pub use audit::{AUDIT_PAGE_MAX, AuditAction, AuditActor, list_audit_events};
 pub use bootstrap::bootstrap_admin;
@@ -27,6 +28,7 @@ pub use cookie::{
     require_allowed_origin, session_cookies,
 };
 pub use extract::{AdminAuth, AdminSession, ClientMeta, OwnerAuth};
+pub use otp::{OTP_ISSUER, PENDING_SETUP_MINUTES, RECOVERY_CODE_COUNT};
 pub use password::{
     MAX_PASSWORD_CHARS, MIN_CHARACTER_KINDS, MIN_PASSWORD_CHARS, normalize_login_id,
     validate_login_id, validate_password,
@@ -34,8 +36,8 @@ pub use password::{
 pub use service::{
     ACCOUNT_FAILURE_WINDOW_MINUTES, IP_THROTTLE_WINDOW_MINUTES, IssuedTokens,
     LOCK_DURATION_MINUTES, MAX_ACTIVE_SESSIONS, MAX_FAILURES_PER_ACCOUNT, MAX_FAILURES_PER_IP,
-    MAX_FAILURES_PER_IP_AND_ACCOUNT, REFRESH_GRACE_SECONDS, change_password, dev_login, login,
-    logout, me, refresh,
+    MAX_FAILURES_PER_IP_AND_ACCOUNT, REFRESH_GRACE_SECONDS, begin_otp_setup, change_password,
+    dev_login, disable_otp, enable_otp, login, logout, me, refresh,
 };
 pub use token::{
     ADMIN_AUDIENCE, AdminClaims, decode_access_token, encode_access_token, generate_refresh_token,

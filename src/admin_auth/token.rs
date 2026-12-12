@@ -19,6 +19,10 @@ pub struct AdminClaims {
     pub role: AdminRole,
     /// must_change_password. true면 비밀번호 변경 외 API를 막는다.
     pub mcp: bool,
+    /// OTP 등록 필요(owner가 아직 등록 전). BO가 등록 화면으로 보내는 데 쓴다.
+    /// 실제 차단은 AdminAuth가 DB 값으로 한다. 이 클레임이 없던 토큰은 false.
+    #[serde(default)]
+    pub osr: bool,
     pub aud: String,
     pub iat: i64,
     pub exp: i64,
@@ -32,6 +36,7 @@ pub fn encode_access_token(
     session_id: Uuid,
     role: AdminRole,
     must_change_password: bool,
+    otp_setup_required: bool,
 ) -> Result<(String, DateTime<Utc>), AppError> {
     let expires_at = now + ttl;
     let claims = AdminClaims {
@@ -39,6 +44,7 @@ pub fn encode_access_token(
         sid: session_id,
         role,
         mcp: must_change_password,
+        osr: otp_setup_required,
         aud: ADMIN_AUDIENCE.to_owned(),
         iat: now.timestamp(),
         exp: expires_at.timestamp(),
@@ -108,6 +114,7 @@ mod tests {
             session_id,
             AdminRole::Owner,
             true,
+            true,
         )
         .unwrap();
 
@@ -116,6 +123,7 @@ mod tests {
         assert_eq!(claims.sid, session_id);
         assert_eq!(claims.role, AdminRole::Owner);
         assert!(claims.mcp);
+        assert!(claims.osr);
         assert!(decode_access_token(&token, "another-secret-another-secret-xx").is_err());
     }
 
@@ -128,6 +136,7 @@ mod tests {
             Uuid::new_v4(),
             Uuid::new_v4(),
             AdminRole::Editor,
+            false,
             false,
         )
         .unwrap();

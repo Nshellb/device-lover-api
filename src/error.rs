@@ -19,6 +19,15 @@ pub enum AppError {
     Forbidden,
     #[error("password change required")]
     PasswordChangeRequired,
+    /// owner가 OTP를 아직 등록하지 않았다(등록 API만 열림).
+    #[error("otp setup required")]
+    OtpSetupRequired,
+    /// 비밀번호는 맞았고 OTP 코드가 필요하다(로그인).
+    #[error("otp required")]
+    OtpRequired,
+    /// OTP·복구 코드가 틀렸다(로그인).
+    #[error("invalid otp")]
+    InvalidOtp,
     #[error("account locked")]
     AccountLocked,
     #[error("too many login attempts")]
@@ -77,6 +86,21 @@ impl IntoResponse for AppError {
                 StatusCode::FORBIDDEN,
                 "password_change_required",
                 "password change required".to_string(),
+            ),
+            AppError::OtpSetupRequired => (
+                StatusCode::FORBIDDEN,
+                "otp_setup_required",
+                "two-factor authentication setup required".to_string(),
+            ),
+            AppError::OtpRequired => (
+                StatusCode::UNAUTHORIZED,
+                "otp_required",
+                "one-time code required".to_string(),
+            ),
+            AppError::InvalidOtp => (
+                StatusCode::UNAUTHORIZED,
+                "invalid_otp",
+                "one-time code is incorrect".to_string(),
             ),
             AppError::AccountLocked => (
                 StatusCode::LOCKED,

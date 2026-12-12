@@ -4,13 +4,14 @@ use chrono::{DateTime, Duration, Utc};
 use sqlx::{Executor, Postgres, Transaction};
 use uuid::Uuid;
 
+use super::otp::{self, CodeMatch};
 use super::{
     AdminRole, AdminSession, ClientMeta, encode_access_token, generate_refresh_token,
     hash_refresh_token, normalize_login_id, validate_password,
 };
 use crate::auth::{hash_password, verify_password};
 use crate::config::AdminAuthSettings;
-use crate::dto::AdminMeResponse;
+use crate::dto::{AdminMeResponse, AdminOtpEnabledResponse, AdminOtpSetupResponse};
 use crate::error::AppError;
 use crate::models::{AdminSessionRow, AdminUserRow};
 use crate::state::AppState;
@@ -40,6 +41,7 @@ pub struct IssuedTokens {
     pub refresh_token: Option<String>,
     pub refresh_token_expires_at: DateTime<Utc>,
     pub must_change_password: bool,
+    pub otp_setup_required: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -52,6 +54,9 @@ enum LoginEvent {
     RefreshReuseDetected,
     RefreshRecovered,
     PasswordChanged,
+    OtpEnabled,
+    OtpDisabled,
+    OtpRecoveryCodeUsed,
 }
 
 impl LoginEvent {
@@ -65,14 +70,21 @@ impl LoginEvent {
             Self::RefreshReuseDetected => "refresh_reuse_detected",
             Self::RefreshRecovered => "refresh_recovered",
             Self::PasswordChanged => "password_changed",
+            Self::OtpEnabled => "otp_enabled",
+            Self::OtpDisabled => "otp_disabled",
+            Self::OtpRecoveryCodeUsed => "otp_recovery_code_used",
         }
     }
 }
 
+/// OTP를 등록한 계정은 `otp`(인증 앱 6자리 또는 복구 코드)까지 맞아야 세션을 연다.
+/// 비밀번호가 맞고 `otp`가 없으면 401 `otp_required`(실패로 세지 않음), 틀리면 401 `invalid_otp`
+/// (비밀번호 실패와 같이 세어 IP·계정 제한에 걸린다).
 pub async fn login(
     state: &AppState,
     login_id: &str,
     password: &str,
+    otp_code: Option<&str>,
     meta: &ClientMeta,
 ) -> Result<IssuedTokens, AppError> {
     let login_id = normalize_login_id(login_id);
@@ -141,6 +153,48 @@ pub async fn login(
         return Err(AppError::Unauthorized);
     }
 
+    if user.otp_enabled_at.is_some() {
+        let Some(code) = otp_code.map(str::trim).filter(|code| !code.is_empty()) else {
+            return Err(AppError::OtpRequired);
+        };
+        let key = &state.settings.admin.otp_encryption_key;
+        match otp::consume_code(&state.db, key, &user, code, now).await? {
+            Some(CodeMatch::Totp) => {}
+            Some(CodeMatch::RecoveryCode) => {
+                record_event(
+                    &state.db,
+                    Some(user.id),
+                    &login_id,
+                    LoginEvent::OtpRecoveryCodeUsed,
+                    meta,
+                )
+                .await?;
+            }
+            None => {
+                record_event(
+                    &state.db,
+                    Some(user.id),
+                    &login_id,
+                    LoginEvent::LoginFailure,
+                    meta,
+                )
+                .await?;
+                if lock_if_too_many_failures(&state.db, user.id, &login_id).await? {
+                    record_event(
+                        &state.db,
+                        Some(user.id),
+                        &login_id,
+                        LoginEvent::LoginLocked,
+                        meta,
+                    )
+                    .await?;
+                    return Err(AppError::AccountLocked);
+                }
+                return Err(AppError::InvalidOtp);
+            }
+        }
+    }
+
     start_session(state, &user, &login_id, meta, now).await
 }
 
@@ -204,6 +258,7 @@ async fn start_session(
         session_id,
         role,
         user.must_change_password,
+        user.otp_setup_required(settings.owner_otp_required),
     )?;
 
     Ok(IssuedTokens {
@@ -212,6 +267,7 @@ async fn start_session(
         refresh_token: Some(refresh_token),
         refresh_token_expires_at: refresh_expires_at,
         must_change_password: user.must_change_password,
+        otp_setup_required: user.otp_setup_required(settings.owner_otp_required),
     })
 }
 
@@ -460,6 +516,7 @@ pub async fn me(state: &AppState, session: &AdminSession) -> Result<AdminMeRespo
     .await?
     .ok_or(AppError::Unauthorized)?;
 
+    let otp_setup_required = user.otp_setup_required(state.settings.admin.owner_otp_required);
     Ok(AdminMeResponse {
         id: user.id,
         login_id: user.login_id,
@@ -467,6 +524,8 @@ pub async fn me(state: &AppState, session: &AdminSession) -> Result<AdminMeRespo
         email: user.email,
         role: parse_role(&user.role)?,
         must_change_password: user.must_change_password,
+        otp_enabled: user.otp_enabled_at.is_some(),
+        otp_setup_required,
         session_started_at,
         last_login_at: user.last_login_at,
     })
@@ -530,6 +589,191 @@ pub async fn change_password(
     Ok(())
 }
 
+/// OTP 등록 시작: 새 비밀값을 만들어 "등록 중"으로 저장하고 QR·직접 입력용 값을 돌려준다.
+/// 이미 등록돼 있으면 409(먼저 해제). 다시 부르면 이전 등록 중 값은 버려진다.
+pub async fn begin_otp_setup(
+    state: &AppState,
+    session: &AdminSession,
+) -> Result<AdminOtpSetupResponse, AppError> {
+    let user = load_active_user(&state.db, session.admin_id).await?;
+    if user.must_change_password {
+        return Err(AppError::PasswordChangeRequired);
+    }
+    if user.otp_enabled_at.is_some() {
+        return Err(AppError::Conflict(
+            "two-factor authentication is already enabled; disable it first".into(),
+        ));
+    }
+
+    let secret = otp::generate_secret();
+    let encrypted =
+        otp::encrypt_secret(&state.settings.admin.otp_encryption_key, user.id, &secret)?;
+    sqlx::query(
+        "UPDATE admin_users SET otp_pending_secret = $2, otp_pending_created_at = now()
+         WHERE id = $1",
+    )
+    .bind(user.id)
+    .bind(encrypted)
+    .execute(&state.db)
+    .await?;
+
+    let otpauth_uri = otp::otpauth_uri(&user.login_id, &secret);
+    Ok(AdminOtpSetupResponse {
+        secret: otp::base32(&secret),
+        qr_svg: otp::qr_svg(&otpauth_uri)?,
+        otpauth_uri,
+        expires_in_minutes: otp::PENDING_SETUP_MINUTES,
+    })
+}
+
+/// 등록 확인: 인증 앱의 첫 코드가 맞으면 켜고 복구 코드를 새로 발급한다(이 응답에서만 볼 수 있음).
+/// 다른 세션은 OTP 없이 열린 것이라 모두 폐기한다. 클라이언트는 refresh로 `osr`이 풀린 AT를 받는다.
+pub async fn enable_otp(
+    state: &AppState,
+    session: &AdminSession,
+    code: &str,
+    meta: &ClientMeta,
+) -> Result<AdminOtpEnabledResponse, AppError> {
+    let user = load_active_user(&state.db, session.admin_id).await?;
+    if user.otp_enabled_at.is_some() {
+        return Err(AppError::Conflict(
+            "two-factor authentication is already enabled".into(),
+        ));
+    }
+    let now = Utc::now();
+    let pending = user
+        .otp_pending_secret
+        .as_deref()
+        .filter(|_| otp::pending_setup_is_fresh(user.otp_pending_created_at, now))
+        .ok_or_else(|| AppError::Validation("otp setup expired; start the setup again".into()))?;
+    let secret = otp::decrypt_secret(&state.settings.admin.otp_encryption_key, user.id, pending)
+        .ok_or_else(|| AppError::Validation("otp setup expired; start the setup again".into()))?;
+    let step = otp::matching_step(&secret, code, now)
+        .ok_or_else(|| AppError::Validation("one-time code is incorrect".into()))?;
+
+    let recovery_codes = otp::generate_recovery_codes();
+    let mut tx = state.db.begin().await?;
+    let enabled = sqlx::query(
+        "UPDATE admin_users
+         SET otp_secret = otp_pending_secret, otp_enabled_at = $2, otp_last_step = $3,
+             otp_pending_secret = NULL, otp_pending_created_at = NULL, updated_at = $2
+         WHERE id = $1 AND otp_enabled_at IS NULL AND otp_pending_secret = $4",
+    )
+    .bind(user.id)
+    .bind(now)
+    .bind(step)
+    .bind(pending)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if enabled == 0 {
+        // 그사이 다른 탭에서 등록을 다시 시작했거나 끝냈다.
+        return Err(AppError::Conflict(
+            "otp setup changed in another session; start the setup again".into(),
+        ));
+    }
+    sqlx::query("DELETE FROM admin_otp_recovery_codes WHERE admin_user_id = $1")
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+    for code in &recovery_codes {
+        sqlx::query(
+            "INSERT INTO admin_otp_recovery_codes (admin_user_id, code_hash) VALUES ($1, $2)",
+        )
+        .bind(user.id)
+        .bind(otp::hash_recovery_code(code))
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE admin_sessions
+         SET revoked_at = now(), revoked_reason = 'otp_enabled'
+         WHERE admin_user_id = $1 AND id <> $2 AND revoked_at IS NULL",
+    )
+    .bind(user.id)
+    .bind(session.session_id)
+    .execute(&mut *tx)
+    .await?;
+    record_event(
+        &mut *tx,
+        Some(user.id),
+        &user.login_id,
+        LoginEvent::OtpEnabled,
+        meta,
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(AdminOtpEnabledResponse { recovery_codes })
+}
+
+/// 본인 OTP 해제(휴대폰 교체 등). 현재 비밀번호와 OTP(또는 복구 코드)가 모두 맞아야 한다.
+/// 틀리면 로그인 실패와 같이 세어 IP·계정 제한을 건다. owner는 해제 직후 다시 등록해야 한다.
+pub async fn disable_otp(
+    state: &AppState,
+    session: &AdminSession,
+    current_password: &str,
+    code: &str,
+    meta: &ClientMeta,
+) -> Result<(), AppError> {
+    let user = load_active_user(&state.db, session.admin_id).await?;
+    if user.otp_enabled_at.is_none() {
+        return Ok(());
+    }
+    if is_throttled(&state.db, &user.login_id, meta).await? {
+        record_event(
+            &state.db,
+            Some(user.id),
+            &user.login_id,
+            LoginEvent::LoginThrottled,
+            meta,
+        )
+        .await?;
+        return Err(AppError::TooManyAttempts);
+    }
+
+    let now = Utc::now();
+    let password_ok = verify_password(current_password, &user.password_hash);
+    let code_ok = password_ok
+        && otp::consume_code(
+            &state.db,
+            &state.settings.admin.otp_encryption_key,
+            &user,
+            code.trim(),
+            now,
+        )
+        .await?
+        .is_some();
+    if !code_ok {
+        record_event(
+            &state.db,
+            Some(user.id),
+            &user.login_id,
+            LoginEvent::LoginFailure,
+            meta,
+        )
+        .await?;
+        return Err(AppError::Validation(if password_ok {
+            "one-time code is incorrect".into()
+        } else {
+            "current password is incorrect".into()
+        }));
+    }
+
+    let mut tx = state.db.begin().await?;
+    otp::clear_otp(&mut tx, user.id).await?;
+    record_event(
+        &mut *tx,
+        Some(user.id),
+        &user.login_id,
+        LoginEvent::OtpDisabled,
+        meta,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 fn issue(
     settings: &AdminAuthSettings,
     now: DateTime<Utc>,
@@ -547,6 +791,7 @@ fn issue(
         session_id,
         role,
         user.must_change_password,
+        user.otp_setup_required(settings.owner_otp_required),
     )?;
 
     Ok(IssuedTokens {
@@ -555,6 +800,7 @@ fn issue(
         refresh_token,
         refresh_token_expires_at,
         must_change_password: user.must_change_password,
+        otp_setup_required: user.otp_setup_required(settings.owner_otp_required),
     })
 }
 

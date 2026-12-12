@@ -35,6 +35,8 @@ PostgreSQL 16을 먼저 실행하고 `device_lover` 데이터베이스와 사용
 ```bash
 export DATABASE_URL='postgres://device_lover:device_lover@127.0.0.1:5432/device_lover'
 export ADMIN_JWT_SECRET='local-dev-admin-secret-change-me-32b'
+# OTP 비밀값 암호화 키. 디버그 빌드는 없어도 개발용 키로 뜬다(경고 로그)
+export ADMIN_OTP_ENCRYPTION_KEY='local-dev-otp-encryption-key-change-me'
 export HOST='127.0.0.1'
 export PORT='4040'
 # 브라우저가 API를 직접 부르는 FO(4000)·BO(4020) 출처. BO 쿠키가 실리려면 BO와 같은 호스트명(localhost)으로 연다
@@ -107,6 +109,7 @@ BO 계정은 `admin_users`를 쓴다(FO 회원 기능은 아직 없다. `users` 
 | 환경변수 | 필수 | 기본값 | 설명 |
 |---|---|---|---|
 | `ADMIN_JWT_SECRET` | ✅ | - | AT 서명 키. 32바이트 이상 |
+| `ADMIN_OTP_ENCRYPTION_KEY` | 운영 ✅ | 디버그 빌드만 개발용 키 | 2단계 인증(OTP) 비밀값 암호화 키. 32바이트 이상. release 빌드는 없으면 시작하지 않는다. **배포 사이에 바꾸지 않는다**: 바뀌거나 잃으면 등록된 OTP가 모두 풀리지 않아 `admin-recover`로 해제 후 재등록해야 한다. `ADMIN_JWT_SECRET`과 다른 값으로 둔다 |
 | `ADMIN_AT_TTL_MIN` | | 15 | AT 수명(분) |
 | `ADMIN_RT_IDLE_MIN` | | 120 | RT 무활동 만료(분). refresh할 때마다 연장 |
 | `ADMIN_RT_ABSOLUTE_HOURS` | | 12 | RT 절대 만료(시간). 로그인 시점 기준, 연장 안 됨 |
@@ -133,9 +136,21 @@ BO 계정은 `admin_users`를 쓴다(FO 회원 기능은 아직 없다. `users` 
 - 모든 IP를 합쳐 한 계정 1시간에 30회 실패 → 계정 15분 잠금 423(`account_locked`). owner가 BO에서 잠금 해제 가능
 - 로그인 성공·잠금 해제·비밀번호 초기화·재활성화 이전의 실패는 세지 않는다
 
+### 2단계 인증(OTP)
+
+Google Authenticator 등 TOTP 앱(6자리, 30초). **owner는 등록이 강제**되고 editor는 선택이다.
+
+- 등록: `POST /me/otp/setup`(비밀값·QR 발급, 10분 안에 확인) → `POST /me/otp/enable {code}`(복구 코드 10개를 이 응답에서만 준다. 다른 세션은 종료) → refresh
+- owner가 등록하기 전: 로그인은 되지만 `otpSetupRequired: true`이고, 내 정보·비밀번호·OTP API 외에는 403 `otp_setup_required`. BO는 `/account/otp`로 보낸다. 비밀번호 변경이 필요하면 그게 먼저다
+- 로그인: 등록한 계정은 `{"loginId", "password", "otp"}`. 비밀번호가 맞고 `otp`가 없으면 401 `otp_required`(실패로 세지 않음), 틀리면 401 `invalid_otp`(비밀번호 실패와 같이 세어 위 시도 제한·잠금이 걸린다). 같은 코드는 두 번 쓸 수 없다. `otp`에 복구 코드를 넣어도 되고 각 1회용이다
+- 해제(휴대폰 교체): `POST /me/otp/disable {currentPassword, code}`. owner는 해제 즉시 다시 등록 상태가 된다
+- 휴대폰 분실: 복구 코드로 로그인 → 해제 후 재등록. 복구 코드도 없으면 다른 owner가 BO 계정 관리의 "OTP 초기화"(`POST /accounts/{id}/otp/reset`, 대상 세션 종료·감사 기록), owner가 아무도 못 들어오면 아래 `admin-recover`
+- 비밀값은 `ADMIN_OTP_ENCRYPTION_KEY`로 AES-256-GCM 암호화(계정 id를 AAD로 묶음), 복구 코드는 SHA-256 해시만 저장한다
+- DB가 비어 있을 때: `ADMIN_BOOTSTRAP_*`로 만든 최초 owner는 첫 로그인 → 비밀번호 변경 → OTP 등록 순서로 들어온다. 관리자가 한 명도 없고 bootstrap 값도 없으면 아무도 로그인할 수 없으니 bootstrap 값을 넣고 재시작한다
+
 ### 오너 복구
 
-BO에 들어갈 수 있는 오너가 없을 때(유일한 오너가 비밀번호를 잊었거나 잠겼을 때) 서버 콘솔에서 복구한다. 계정을 활성화하고 잠금을 풀고 새 임시 비밀번호를 출력한다(기존 로그인은 모두 종료, 첫 로그인 때 변경 강제). `--make-owner`는 오너로 올린다. `DATABASE_URL`만 있으면 된다.
+BO에 들어갈 수 있는 오너가 없을 때(유일한 오너가 비밀번호를 잊었거나 잠겼거나 OTP 휴대폰·복구 코드를 모두 잃었을 때) 서버 콘솔에서 복구한다. 계정을 활성화하고 잠금을 풀고 OTP를 지우고 새 임시 비밀번호를 출력한다(기존 로그인은 모두 종료, 첫 로그인 때 비밀번호 변경 → OTP 재등록). `--make-owner`는 오너로 올린다. `DATABASE_URL`만 있으면 된다.
 
 ```bash
 # 로컬
@@ -146,4 +161,4 @@ docker compose exec api ./device-lover-api admin-recover nshellb --make-owner
 
 - AT: JWT(`aud=bo`). 폐기할 수 없으므로 수명을 짧게 둔다.
 - RT: 랜덤 256비트. DB에는 SHA-256 해시만 저장하고 refresh마다 회전한다. 회전된 RT가 10초 뒤 다시 오면 탈취로 보고 세션을 폐기한다.
-- 로그인·로그아웃·잠금·시도 제한·재사용 감지·비밀번호 변경·콘솔 복구는 `admin_login_events`에 남는다.
+- 로그인·로그아웃·잠금·시도 제한·재사용 감지·비밀번호 변경·콘솔 복구·OTP 등록/해제/복구 코드 사용은 `admin_login_events`에 남는다.

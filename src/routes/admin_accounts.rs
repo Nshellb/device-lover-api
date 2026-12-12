@@ -142,6 +142,30 @@ pub(crate) async fn unlock_account(
 
 #[utoipa::path(
     post,
+    path = "/api/v1/admin/accounts/{id}/otp/reset",
+    tag = "admin-accounts",
+    security(("admin_bearer" = [])),
+    params(("id" = Uuid, Path)),
+    responses(
+        (status = 200, description = "Two-factor authentication removed; sessions revoked. Owners must set it up again on next login", body = AdminAccountResponse),
+        (status = 400, description = "Own account", body = crate::error::ErrorEnvelope),
+        (status = 401, body = crate::error::ErrorEnvelope),
+        (status = 403, description = "Owner only", body = crate::error::ErrorEnvelope),
+        (status = 404, body = crate::error::ErrorEnvelope)
+    )
+)]
+pub(crate) async fn reset_otp(
+    OwnerAuth(owner): OwnerAuth,
+    meta: ClientMeta,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<AdminAccountResponse>> {
+    let actor = AuditActor::admin(owner.admin_id, &meta);
+    Ok(Json(admin_auth::reset_otp(&state, &actor, id).await?))
+}
+
+#[utoipa::path(
+    post,
     path = "/api/v1/admin/accounts/{id}/disable",
     tag = "admin-accounts",
     security(("admin_bearer" = [])),
@@ -266,6 +290,7 @@ pub fn router() -> Router<AppState> {
             post(reset_password),
         )
         .route("/api/v1/admin/accounts/{id}/unlock", post(unlock_account))
+        .route("/api/v1/admin/accounts/{id}/otp/reset", post(reset_otp))
         .route("/api/v1/admin/accounts/{id}/disable", post(disable_account))
         .route("/api/v1/admin/accounts/{id}/enable", post(enable_account))
         .route("/api/v1/admin/audit-events", get(list_audit_events))

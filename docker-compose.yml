@@ -28,6 +28,8 @@ services:
       # Dev-only secret; override it for any real deployment.
       # BO 관리자 토큰 서명 키. 32바이트 이상.
       ADMIN_JWT_SECRET: dev-only-admin-secret-change-me-in-production
+      # OTP 비밀값 암호화 키(32바이트 이상). 운영에서는 따로 만들고 배포 사이에 바꾸지 않는다.
+      ADMIN_OTP_ENCRYPTION_KEY: dev-only-otp-encryption-key-change-me-in-production
       # 최초 owner 계정. 관리자가 한 명도 없을 때만 생성된다(값은 셸 또는 .env에서).
       ADMIN_BOOTSTRAP_LOGIN_ID: ${ADMIN_BOOTSTRAP_LOGIN_ID:-}
       ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}

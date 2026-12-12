@@ -39,6 +39,8 @@ pub struct AdminAccountResponse {
     /// 비활성 계정일 때만 값이 있다.
     pub disabled_at: Option<DateTime<Utc>>,
     pub disabled_by_login_id: Option<String>,
+    /// 2단계 인증(OTP) 등록 여부
+    pub otp_enabled: bool,
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]

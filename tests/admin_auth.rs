@@ -542,6 +542,7 @@ async fn foreign_or_missing_token_is_rejected() {
         Uuid::new_v4(),
         device_lover_api::admin_auth::AdminRole::Owner,
         false,
+        false,
     )
     .unwrap();
 

@@ -130,6 +130,12 @@ pub struct AdminAuthSettings {
     /// 개발 전용 고정 토큰(`ADMIN_DEV_TOKEN`). 디버그 빌드에서만 읽고, 릴리스 빌드에서는 항상 None.
     /// `POST /api/v1/admin/auth/dev-login`에 Bearer로 실으면 비밀번호 없이 세션을 연다.
     pub dev_token: Option<String>,
+    /// OTP 비밀값 암호화 키(AES-256). `ADMIN_OTP_ENCRYPTION_KEY`(32바이트 이상)의 SHA-256.
+    /// 바꾸거나 잃으면 등록된 OTP를 풀 수 없다(admin-recover로 해제 후 재등록). 배포 사이에 유지한다.
+    pub otp_encryption_key: [u8; 32],
+    /// owner에게 OTP 등록을 강제할지. 운영은 항상 true(env로 끄지 않는다). OTP와 무관한
+    /// 계정 관리 테스트만 false로 둔다.
+    pub owner_otp_required: bool,
 }
 
 impl std::fmt::Debug for AdminAuthSettings {
@@ -143,6 +149,8 @@ impl std::fmt::Debug for AdminAuthSettings {
             .field("cookie_domain", &self.cookie_domain)
             .field("cookie_secure", &self.cookie_secure)
             .field("dev_token", &self.dev_token.as_ref().map(|_| "<redacted>"))
+            .field("otp_encryption_key", &"<redacted>")
+            .field("owner_otp_required", &self.owner_otp_required)
             .finish()
     }
 }
@@ -169,8 +177,12 @@ impl AdminAuthSettings {
     const MIN_SECRET_BYTES: usize = 32;
 
     /// 기본 수명으로 만든다. 테스트와 `load` 양쪽에서 쓴다.
+    /// OTP 암호화 키는 JWT 비밀값에서 파생한 개발용 값이다(`load`가 운영 값으로 바꾼다).
     pub fn new(jwt_secret: String) -> Self {
+        let otp_encryption_key = derive_key(&format!("dev-otp-key:{jwt_secret}"));
         Self {
+            otp_encryption_key,
+            owner_otp_required: true,
             jwt_secret,
             access_token_ttl: Duration::minutes(Self::DEFAULT_ACCESS_TOKEN_MINUTES),
             refresh_idle_ttl: Duration::minutes(Self::DEFAULT_REFRESH_IDLE_MINUTES),
@@ -180,6 +192,12 @@ impl AdminAuthSettings {
             cookie_secure: true,
             dev_token: None,
         }
+    }
+
+    /// owner OTP 강제를 끈다. OTP와 무관한 계정 관리 테스트용.
+    pub fn without_owner_otp(mut self) -> Self {
+        self.owner_otp_required = false;
+        self
     }
 
     fn load() -> Result<Self, ConfigError> {
@@ -217,6 +235,21 @@ impl AdminAuthSettings {
             Some("false") => false,
             Some(_) => return Err(ConfigError::InvalidBool("ADMIN_COOKIE_SECURE")),
         };
+        match non_empty_env("ADMIN_OTP_ENCRYPTION_KEY") {
+            Some(key) if key.len() >= Self::MIN_SECRET_BYTES => {
+                settings.otp_encryption_key = derive_key(&key);
+            }
+            Some(_) => {
+                return Err(ConfigError::AdminOtpKeyTooShort(Self::MIN_SECRET_BYTES));
+            }
+            // 개발 빌드만 JWT 비밀값에서 파생한 키로 띄운다. 운영은 키를 따로 둬야 JWT 비밀값을
+            // 바꿀 때(세션 강제 종료) OTP까지 풀리지 않는다.
+            None if cfg!(debug_assertions) => {
+                tracing::warn!("ADMIN_OTP_ENCRYPTION_KEY is not set; using a development key");
+            }
+            None => return Err(ConfigError::AdminOtpKeyNotSet),
+        }
+
         if cfg!(debug_assertions) {
             settings.dev_token = non_empty_env("ADMIN_DEV_TOKEN");
         } else if non_empty_env("ADMIN_DEV_TOKEN").is_some() {
@@ -235,6 +268,11 @@ fn positive_env(name: &'static str, default: i64) -> Result<i64, ConfigError> {
         },
         Err(_) => Ok(default),
     }
+}
+
+fn derive_key(value: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(value.as_bytes()).into()
 }
 
 fn non_empty_env(name: &str) -> Option<String> {
@@ -268,6 +306,10 @@ pub enum ConfigError {
     InternalApiKeyTooShort(usize),
     #[error("RATE_LIMIT_MODE must be off, log, or enforce")]
     InvalidRateLimitMode,
+    #[error("ADMIN_OTP_ENCRYPTION_KEY not set")]
+    AdminOtpKeyNotSet,
+    #[error("ADMIN_OTP_ENCRYPTION_KEY must be at least {0} bytes")]
+    AdminOtpKeyTooShort(usize),
 }
 
 impl Settings {

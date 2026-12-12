@@ -17,6 +17,8 @@ pub struct TestAdmin {
 }
 
 /// `role`("owner"/"editor") 계정과 활성 세션을 만들고 AT를 돌려준다.
+/// owner는 OTP를 등록한 상태로 만든다(등록 전 owner는 owner API가 막히므로). 비밀값은 가짜라
+/// 코드 검증에는 쓸 수 없다. OTP 흐름 자체는 tests/admin_otp.rs가 실제 등록으로 확인한다.
 pub async fn insert_admin_session(
     pool: &PgPool,
     role: &str,
@@ -24,8 +26,12 @@ pub async fn insert_admin_session(
 ) -> TestAdmin {
     let login_id = format!("t{}", &Uuid::new_v4().simple().to_string()[..20]);
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO admin_users (login_id, name, password_hash, role, must_change_password)
-         VALUES ($1, '테스트', 'not-a-real-hash', $2, $3) RETURNING id",
+        "INSERT INTO admin_users
+             (login_id, name, password_hash, role, must_change_password, otp_secret, otp_enabled_at)
+         VALUES ($1, '테스트', 'not-a-real-hash', $2, $3,
+                 CASE WHEN $2 = 'owner' THEN '\\x00'::bytea END,
+                 CASE WHEN $2 = 'owner' THEN now() END)
+         RETURNING id",
     )
     .bind(&login_id)
     .bind(role)
@@ -51,6 +57,7 @@ pub async fn insert_admin_session(
         session_id,
         role,
         must_change_password,
+        false,
     )
     .unwrap();
     TestAdmin {
@@ -69,6 +76,7 @@ pub fn sessionless_token(role: AdminRole) -> String {
         Uuid::new_v4(),
         Uuid::new_v4(),
         role,
+        false,
         false,
     )
     .unwrap()

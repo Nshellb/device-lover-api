@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use axum::Router;
+use axum::{Router, middleware};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderValue, Method, StatusCode};
 use tower::ServiceBuilder;
@@ -10,6 +10,7 @@ use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
 
+use crate::cache_control;
 use crate::error::fallback;
 use crate::routes;
 use crate::state::AppState;
@@ -29,6 +30,8 @@ pub fn build_app(state: AppState, request_timeout: Duration) -> Router {
             ServiceBuilder::new()
                 .layer(TraceLayer::new_for_http())
                 .layer(cors)
+                // 타임아웃(408)을 포함한 모든 응답에 Cache-Control
+                .layer(middleware::from_fn(cache_control::set_cache_control))
                 .layer(TimeoutLayer::with_status_code(
                     StatusCode::REQUEST_TIMEOUT,
                     request_timeout,

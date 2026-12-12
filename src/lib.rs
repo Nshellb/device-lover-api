@@ -1,6 +1,7 @@
 pub mod admin_auth;
 pub mod app;
 pub mod auth;
+pub mod cache_control;
 pub mod catalog;
 pub mod config;
 pub mod dto;

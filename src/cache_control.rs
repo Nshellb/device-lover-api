@@ -3,6 +3,8 @@
 //!
 //! 허용 목록은 경로 템플릿(MatchedPath) 기준이다. 새 공개 조회를 추가하면 여기에도 넣어야
 //! 캐시되며, 빠뜨려도 `no-store`라 안전한 쪽으로 틀린다.
+//!
+//! 계층별 캐시 정책과 수정 반영 시간은 docs/caching.md에 정리했다. 값을 바꾸면 문서도 맞춘다.
 
 use axum::extract::{MatchedPath, Request};
 use axum::http::header::CACHE_CONTROL;
@@ -10,11 +12,12 @@ use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 
-/// 카탈로그(사양·비교·검색). 브라우저 1분, CDN 5분, 만료 뒤 10분은 옛 응답을 주며 뒤에서 갱신.
-/// 관리자 수정이 FO에 보이기까지 최대 약 6분(CDN 5분 + 브라우저 1분)이 걸린다.
-pub const CATALOG: &str = "public, max-age=60, s-maxage=300, stale-while-revalidate=600";
+/// 카탈로그(사양·비교·검색). 브라우저 1분, CDN 5분, 만료 뒤 1분까지는 옛 응답을 주며 뒤에서 갱신.
+/// stale-while-revalidate를 길게 두면 한산한 경로에서 그만큼 오래된 응답이 나간다(CDN 기준
+/// s-maxage + swr). 관리자 수정이 CDN에서 사라지기까지 최대 약 6분.
+pub const CATALOG: &str = "public, max-age=60, s-maxage=300, stale-while-revalidate=60";
 /// 인기 기기. API 메모리 캐시(routes::popularity, 5분)와 같은 주기.
-pub const POPULAR: &str = "public, max-age=300, s-maxage=300, stale-while-revalidate=600";
+pub const POPULAR: &str = "public, max-age=300, s-maxage=300, stale-while-revalidate=60";
 pub const NO_STORE: &str = "no-store";
 
 /// 인증 없이 응답이 요청자와 무관한 GET만 넣는다(관리자 조회는 넣지 않음).

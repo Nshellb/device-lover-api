@@ -81,6 +81,7 @@ FO의 잘못된 기기 경로는 `POST /api/v1/route-misses`로 수집해 `route
 - [설계 문서 · ERD · 프론트 매핑](docs/catalog-design.md)
 - [PostgreSQL DDL 초안](docs/catalog-schema.sql)
 - [OpenAPI 3.1 계약 초안](docs/catalog-openapi.yaml)
+- [캐싱 정책(API·FO·BO 계층별 값과 수정 반영 시간)](docs/caching.md)
 
 현재 구현된 계약은 `/api-docs/openapi.json`, Swagger UI는 `/swagger-ui`에서 확인한다. 카탈로그 설계와 seed 준비 사항은 [설계 문서](docs/catalog-design.md)에서 확인한다.
 
